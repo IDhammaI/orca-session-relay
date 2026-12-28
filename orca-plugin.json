@@ -1,0 +1,39 @@
+{
+  "manifestVersion": 2,
+  "id": "session-relay",
+  "name": "会话续航",
+  "version": "1.1.0",
+  "license": "MIT",
+  "repository": "https://github.com/IDhammaI/orca-session-relay",
+  "author": { "name": "IDhammaI" },
+  "description": "监测本机聊天中断，按需自动重试或提醒。可为单个会话暂停监测，并查看每次恢复的进度和结果。",
+  "engines": { "orca": ">=1.4.308" },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.ts",
+  "contributes": {
+    "panels": [{
+      "id": "session-relay",
+      "title": "会话续航",
+      "icon": { "path": "M8 18H6a4 4 0 0 1-4-4V7a4 4 0 0 1 4-4h12a4 4 0 0 1 4 4v7a4 4 0 0 1-4 4h-4l-6 4v-4M6 11h3l2-4 2.5 7 2-3H18" },
+      "entry": "src/panel.tsx",
+      "ui": "components"
+    }],
+    "events": [{ "on": "agent.status.changed" }],
+    "settings": [
+      { "key": "enabled", "title": "会话监测", "type": "boolean", "default": false, "description": "仅限本机 Orca 聊天。请先停用同一会话上的其他自动恢复工具。关闭会取消尚未发出的重试。" },
+      { "key": "scope", "title": "监测范围", "type": "string", "enum": ["all", "selected"], "enumLabels": ["全部监测，排除指定会话", "仅监测所选会话"], "default": "all", "description": "在插件的「会话」页管理各自的名单。切换范围会取消待重试项。仅监测所选会话时，空名单不监测任何聊天。" },
+      { "key": "mode", "title": "中断处理方式", "type": "string", "enum": ["retry", "notify"], "enumLabels": ["自动重试", "仅提醒"], "default": "retry", "description": "遇到临时故障时，在原会话发送「继续」。达到上限后转为提醒。" },
+      { "key": "limit", "title": "重试上限", "type": "integer", "minimum": 1, "maximum": 5, "default": 3 },
+      { "key": "delay", "title": "重试间隔", "type": "string", "enum": ["backoff", "15", "30", "60", "180"], "enumLabels": ["逐次延长", "固定 15 秒", "固定 30 秒", "固定 1 分钟", "固定 3 分钟"], "default": "backoff" },
+      { "key": "notify", "title": "需要处理时发送桌面通知", "type": "boolean", "default": true, "description": "关闭后仍在面板中保留待处理项。通知不包含会话正文。" }
+    ],
+    "statusBarItems": [{ "id": "relay", "icon": "activity", "text": "续航", "tone": "neutral", "tooltip": "会话续航正在读取配置" }]
+  },
+  "capabilities": [
+    { "kind": "agent:read" },
+    { "kind": "settings:own" },
+    { "kind": "storage:own" },
+    { "kind": "notifications:show" }
+  ]
+}
