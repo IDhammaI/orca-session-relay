@@ -1,5 +1,5 @@
 import {
-  Badge, Box, Button, Heading, IconButton, RelativeTime, Row, Separator,
+  Badge, Box, Button, Heading, IconButton, Row, Separator,
   Skeleton, Spinner, Switch, Text, read, type OrcaNode, type Tone
 } from 'orca'
 import type { Snapshot } from './protocol'
@@ -54,13 +54,13 @@ export function Plan({ data, disabled }: Props) {
   const retry = c.mode === 'retry'
   return <Surface>
     <Row align="center" justify="between" gap="sm" wrap>
-      <Text weight="semibold">{retry ? '原会话重试' : '中断提醒'}</Text>
+      <Text weight="semibold">{retry ? '重试策略' : '提醒策略'}</Text>
       <Button variant="ghost" size="sm" icon="edit" disabled={disabled}
         onPress={() => showSettings(true)}>调整策略</Button>
     </Row>
     {retry && <RetryPreview data={data} />}
     <Text size="sm" muted>{retry
-      ? '仅在新的临时故障后发送「继续」，达到上限后只提醒。'
+      ? '遇到新的临时故障时，在原会话发送「继续」。达到上限后只提醒。'
       : c.notify ? '仅提醒 · 面板和桌面通知，不自动发送消息。' : '仅提醒 · 仅在面板显示，不自动发送消息。'}</Text>
     {(c.scope === 'all' || data.selected.length > 0) && <Box gap="md">
       <Separator />
@@ -77,7 +77,6 @@ function status(data: Snapshot): [string, Tone] {
   if (read(problem)) return ['待核对', 'warning']
   if (!data.config.enabled) return ['已暂停', 'neutral']
   if (data.config.scope === 'selected' && !data.selected.length) return ['未选会话', 'warning']
-  if (data.rows.some(r => r.phase === 'attention')) return ['待处理', 'warning']
   return data.config.mode === 'retry' ? ['监测中', 'success'] : ['仅提醒', 'accent']
 }
 
@@ -87,6 +86,7 @@ export function Header({ data, disabled }: Props) {
   const c = data.config
   const live = read(busy)
   const note = read(feedback)
+  const summary = [scopeText(data), c.mode === 'retry' ? '自动重试' : '仅提醒'].join(' · ')
   return <Box gap="sm" minWidth={0} shrink={false}>
     <Row align="center" justify="between" gap="sm" wrap>
       <Row align="center" gap="sm">
@@ -101,11 +101,12 @@ export function Header({ data, disabled }: Props) {
       </Row>
     </Row>
     <Box direction="row" align="center" justify="between" gap="sm" wrap>
-      <Switch label="会话监测" checked={c.enabled && !data.warning} disabled={disabled}
+      <Switch label="会话监测" checked={c.enabled} disabled={disabled}
         onChange={value => changeSetting({ key: 'enabled', value })} />
       {live ? <Spinner label={live === 'read' ? '正在刷新' : '正在保存'} />
-        : note && !read(problem) && !data.warning ? <Text size="sm" tone="success">{note}</Text>
-        : <Text muted size="sm">状态更新 <RelativeTime at={data.at} format="short" muted /></Text>}
+        : note && !read(problem) && !data.warning
+          ? <Text size="sm">{note}</Text>
+          : <Text muted size="sm">{summary}</Text>}
     </Box>
   </Box>
 }

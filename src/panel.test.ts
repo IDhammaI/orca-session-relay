@@ -18,6 +18,8 @@ afterEach(async () => {
 const now = 1_800_000_000_000
 const tab = { label: '会话监测视图' }
 const power = { label: '会话监测' }
+const filter = { label: '会话筛选' }
+const member = (n: number) => ({ testId: 'scope-' + chat(n).id })
 const button = (text: string) => ({ type: 'Button', text })
 const chat = (n: number): Chat => ({
   id: '00000000-0000-4000-8000-' + String(n).padStart(12, '0'),
@@ -163,7 +165,7 @@ test('动态按优先级显示，取消和处理携带原任务编号，不影�
   assert.ok(p.find({ text: '等待原会话响应' }))
   assert.ok(p.find({ type: 'RelativeTime' }))
   await p.press(button('取消重试'))
-  await p.press(button('标为已处理'))
+  await p.press(button('忽略本次提醒'))
   assert.deepEqual(sent, [{ id: chat(2).id, token: 2, op: 'cancel' }, { id: chat(3).id, token: 3, op: 'dismiss' }])
   assert.equal(p.findAll({ type: 'ListItem' }).length, 3)
 })
@@ -187,25 +189,27 @@ test('按需读取会话，跨页搜索，同名区分，切换主题和进出�
   assert.equal(calls, 0)
   await p.select(tab, 'sessions')
   assert.equal(calls, 1)
-  assert.equal(p.findAll({ type: 'ListItem' }).length, 15)
+  assert.equal(p.findAll({ type: 'ListItem' }).length, 40)
   assert.ok(p.find({ text: /#000002/ }))
   assert.ok(p.find({ text: /最近的部分聊天/ }))
   await p.press(button('下一页'))
-  assert.ok(p.find({ text: '示例 16' }))
+  assert.ok(p.find({ text: '示例 41' }))
   await p.type({ label: '搜索会话' }, '示例 300')
   assert.equal(p.findAll({ type: 'ListItem' }).length, 1)
-  await p.press(button('暂停监测'))
-  await p.toggle({ label: /仅已暂停/ })
+  assert.equal(p.valueOf(member(300)), true)
+  await p.toggle(member(300))
+  assert.equal(p.valueOf(member(300)), false)
+  await p.select(filter, 'listed')
   await p.press(button('设置'))
   await p.emit('theme', { colorScheme: 'light' })
   await p.press(button('返回'))
   assert.equal(p.valueOf({ label: '搜索会话' }), '示例 300')
-  assert.equal(p.valueOf({ label: /仅已暂停/ }), true)
-  await p.press(button('恢复监测'))
+  assert.equal(p.valueOf(filter), 'listed')
+  await p.toggle(member(300))
   assert.ok(p.find({ label: '没有匹配的会话' }))
   await p.press(button('清除搜索'))
   assert.ok(p.find({ text: /未列出的会话/ }))
-  await p.press(button('恢复监测'))
+  await p.toggle(member(400))
   assert.deepEqual(actions, [
     { op: 'mute', id: chat(300).id }, { op: 'unmute', id: chat(300).id }, { op: 'unmute', id: chat(400).id }
   ])
@@ -264,11 +268,11 @@ test('队列满、存储故障、未知回执时不会显示虚假成功', async
   const snap = data({ rows: [row(1, 'attention')], capacity: true })
   const p = await start({ 'relay.get': snap, 'relay.act': () => { throw hostError('timeout') } })
   assert.ok(p.find({ text: /恢复队列已满/ }))
-  await p.press(button('标为已处理'))
+  await p.press(button('忽略本次提醒'))
   assert.ok(p.find({ text: /未能确认操作结果/ }))
   await p.press(button('刷新核对'))
   await p.post('relay.changed', { ...snap, revision: 2, warning: '记录保存失败' })
-  assert.equal(p.find(button('标为已处理'))?.disabled, true)
+  assert.equal(p.find(button('忽略本次提醒'))?.disabled, true)
   await p.press(button('设置'))
   for (const label of ['会话监测', '监测范围', '桌面通知', '中断处理方式', '重试上限', '重试间隔']) {
     assert.equal(p.find({ label })?.disabled, true)
@@ -288,9 +292,11 @@ test('选择范围后空名单不监测，从管理名单加入、筛选和移�
     assert.ok(p.find({ label: '还没选择会话' }))
     assert.equal(p.find(button('管理名单')), null)
     await p.press(button('选择会话'))
-    await p.press({ testId: 'select-' + chat(1).id })
+    assert.equal(p.valueOf(member(1)), false)
+    await p.toggle(member(1))
+    assert.equal(p.valueOf(member(1)), true)
     assert.deepEqual((await worker.request('relay.get')).selected, [chat(1).id])
-    await p.toggle({ label: /仅看已选/ })
+    await p.select(filter, 'listed')
     assert.equal(p.findAll({ type: 'ListItem' }).length, 1)
     await p.press(button('设置'))
     await p.press(button('管理名单'))
@@ -299,7 +305,7 @@ test('选择范围后空名单不监测，从管理名单加入、筛选和移�
     await p.toggle(power)
     assert.ok(p.find({ text: /只监测已选的 1 个/ }))
     await p.press(button('开启重试'))
-    await p.press(button('移出名单'))
+    await p.toggle(member(1))
     assert.deepEqual((await worker.request('relay.get')).selected, [])
     await p.select(scope, 'all')
     await p.press(button('取消'))
@@ -307,7 +313,7 @@ test('选择范围后空名单不监测，从管理名单加入、筛选和移�
     await p.select(scope, 'all')
     await p.press(button('切换范围'))
     assert.equal(p.valueOf(scope), 'all')
-    await p.press({ testId: 'mute-' + chat(2).id })
+    await p.toggle(member(2))
     assert.deepEqual((await worker.request('relay.get')).muted, [chat(2).id])
     assert.deepEqual(worker.refusals, [])
   } finally {
@@ -329,10 +335,10 @@ test('会话目录暂不可用时，仍可按已保存的 ID 移出白名单', a
   })
   await p.select(tab, 'sessions')
   assert.ok(p.find({ text: /未列出的会话 · 00000005/ }))
-  assert.equal(p.find(button('加入监测')), null)
-  await p.press(button('移出名单'))
+  assert.equal(p.valueOf(member(5)), true)
+  await p.toggle(member(5))
   assert.deepEqual(ops, [{ id, op: 'deselect' }])
-  assert.equal(p.find(button('移出名单')), null)
+  assert.equal(p.find(member(5)), null)
   assert.ok(p.find(button('重试')))
 })
 
@@ -358,11 +364,11 @@ test('一个范围切换只显示一次确认，保留原列表、搜索和当�
   assert.equal(p.findAll(button('切换范围')).length, 1)
   assert.ok(p.find({ text: /将取消 1 个等待中的重试/ }))
   assert.ok(p.find({ text: /名单为空/ }))
-  assert.equal(p.find(button('暂停监测'))?.disabled, true)
+  assert.equal(p.find(member(2))?.disabled, true)
   assert.equal(p.find({ text: /请先暂停其他/ }), null)
   await p.press(button('取消'))
   assert.equal(p.valueOf({ label: '搜索会话' }), '示例 2')
-  assert.equal(p.find(button('暂停监测'))?.disabled, false)
+  assert.equal(p.find(member(2))?.disabled, false)
   await p.select({ label: '监测范围' }, 'selected')
   await p.select(tab, 'history')
   assert.equal(p.find(button('切换范围')), null)
@@ -410,4 +416,116 @@ test('确认携带发起时的策略版本，后台拒绝时展示实际设置�
   assert.equal(p.find({ text: '已开启监测' }), null)
   await p.toggle(power)
   assert.ok(p.find(button('开启重试')))
+})
+
+test('单项提醒不挤掉活动与策略；查看详情仅在面板显示，忽略只操作对应任务', async () => {
+  const task = row(1, 'attention')
+  const done = row(2, 'resolved')
+  const first = data({ rows: [task], history: [task, done], config: { ...defaults, enabled: true } })
+  const request: Action[] = []
+  const p = await start({
+    'relay.get': first,
+    'relay.act': action => {
+      request.push(action)
+      return { ...first, revision: 2, rows: [], history: [{ ...task, phase: 'skipped' as const }, ...first.history] }
+    }
+  })
+  assert.ok(p.find({ text: '监测中' }))
+  assert.equal(p.find({ text: /状态更新/ }), null)
+  assert.equal(p.findAll({ text: task.title }).length, 1)
+  assert.ok(p.find({ text: '最近活动' }))
+  assert.ok(p.find({ text: done.title }))
+  assert.ok(p.find({ text: '重试策略' }))
+  await p.press(button('会话详情'))
+  assert.equal(p.valueOf({ label: '会话 ID' }), task.id)
+  assert.ok(p.find(button('暂停此会话监测')))
+  assert.deepEqual(request, [])
+  await p.press(button('忽略本次提醒'))
+  assert.deepEqual(request, [{ id: task.id, op: 'dismiss', token: task.token }])
+  assert.ok(p.find({ text: '已忽略本次提醒' }))
+  assert.equal(p.find({ label: '会话 ID' }), null)
+  await p.press(button('查看记录'))
+  assert.equal(p.valueOf(tab), 'history')
+  assert.equal(p.findAll({ type: 'ListItem' }).length, 2)
+})
+
+test('历史按过程搜索中间原因、展开看顺序，过滤结果不缩小清空范围', async () => {
+  const history = [
+    { ...row(1,'resolved'), at: now, reason: '原请求已完成' },
+    { ...row(1,'running'), at: now - 1, reason: '正在处理' },
+    { ...row(1,'scheduled'), at: now - 2, reason: '连接中断', count: 0 },
+    { ...row(1,'skipped'), at: now - 3, reason: '已取消本次重试', count: 0 }
+  ]
+  const snap = data({ history })
+  const p = await start({ 'relay.get': snap })
+  await p.select(tab, 'history')
+  assert.ok(p.find({ text: '2 次恢复 · 4 条事件' }))
+  assert.equal(p.findAll({ text: '示例 1' }).length, 2)
+  const type = { label: '筛选结果' }
+  await p.select(type, 'resolved')
+  await p.type({ label: '搜索记录' }, '正在处理')
+  assert.ok(p.find({ text: '1 次恢复 · 3 条事件' }))
+  assert.ok(p.find({ text: /重试 1 次 · 连接中断/ }))
+  await p.press({ label: '展开过程 · 示例 1' })
+  assert.ok(p.find({ text: '正在处理' }))
+  assert.ok(p.find({ text: '原请求已完成' }))
+  await p.post('relay.changed', { ...snap, revision: 2, history: [row(2,'skipped'), ...history] })
+  assert.ok(p.find({ label: '收起过程 · 示例 1' }))
+  await p.press(button('清空记录'))
+  assert.ok(p.find({ text: /全部 5 条事件，包括搜索和筛选范围外/ }))
+  await p.press(button('取消'))
+  await p.select(type, 'skipped')
+  assert.ok(p.find({ label: '没有匹配的记录' }))
+  await p.press(button('清除搜索'))
+  assert.ok(p.find({ text: '2 次恢复 · 2 条事件' }))
+  await p.select(type, 'attention')
+  await p.press(button('查看全部'))
+  assert.equal(p.findAll({ type: 'ListItem' }).length, 3)
+})
+
+test('39 个本机会话无需翻页，满额名单只能释放，未选择范围的名单不会影响开关', async () => {
+  const chats = Array.from({ length: 39 }, (_, i) => chat(i + 1))
+  const selected = [chat(2).id]
+  const muted = Array.from({ length: 300 }, (_, i) => chat(i ? i + 100 : 1).id)
+  const base = data({ muted, selected })
+  const p = await start({ 'relay.get': base, 'relay.sessions': { chats, truncated: false } })
+  await p.select(tab, 'sessions')
+  assert.ok(p.find({ text: /名单已满/ }))
+  assert.ok(p.find({ text: /开关只调整名单/ }))
+  assert.equal(p.find(member(1))?.disabled, false)
+  assert.equal(p.valueOf(member(1)), false)
+  assert.equal(p.find(member(2))?.disabled, true)
+  assert.equal(p.find(member(2))?.props.checked, true)
+  await p.post('relay.changed', { ...base, revision: 2, config: { ...defaults, scope: 'selected' } })
+  assert.equal(p.find(button('下一页')), null)
+  assert.equal(p.findAll({ type: 'ListItem' }).length, 39)
+  assert.equal(p.valueOf(member(1)), false)
+  assert.equal(p.valueOf(member(2)), true)
+  assert.equal(p.find(member(2))?.disabled, false)
+  await p.select(filter, 'listed')
+  assert.equal(p.findAll({ type: 'ListItem' }).length, 1)
+  assert.equal(p.valueOf(member(2)), true)
+})
+
+test('满队列、双名单和长中文标题不超过面板消息上限，可展开全部 80 条事件', async () => {
+  const make = (n: number): Row => ({
+    ...row(n, 'attention'), title: '题'.repeat(96), project: '项'.repeat(80), agent: '助'.repeat(32),
+    reason: '因'.repeat(80), episode: chat(n + 800).id, attempts: 3, token: now + n
+  })
+  const rows = Array.from({ length: 96 }, (_, i) => make(i + 1))
+  const history = Array.from({ length: 80 }, (_, i) =>
+    ({ ...rows[0], phase: i ? 'running' as const : 'attention' as const, at: rows[0].at - i }))
+  const list = Array.from({ length: 300 }, (_, i) => chat(i + 100).id)
+  const snap = data({ rows, history, capacity: true, muted: list, selected: list })
+  const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length
+  assert.ok(bytes(snap) < 256 * 1024)
+  const p = await start({ 'relay.get': snap })
+  assert.equal(p.findAll({ type: 'ListItem' }).length, 5)
+  await p.press(button('下一页'))
+  assert.ok(p.find({ testId: rows[5].id }))
+  await p.select(tab, 'history')
+  assert.ok(p.find({ text: '1 次恢复 · 80 条事件' }))
+  await p.press({ label: /^展开过程/ })
+  assert.equal(p.findAll({ text: '运行中' }).length, 79)
+  assert.ok(bytes(p.tree()) < 512 * 1024)
 })

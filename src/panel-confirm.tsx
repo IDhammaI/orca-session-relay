@@ -23,7 +23,7 @@ export function ConfirmAction() {
     <Stack gap="sm">
       <Text weight="semibold" tone={clear ? 'danger' : 'neutral'}>{title}</Text>
       {clear
-        ? <Text>将删除全部 {pending.count} 条记录，包括搜索范围外的记录。当前任务和名单会保留。此操作无法撤销。</Text>
+        ? <Text>将删除点击清空时的全部 {pending.count} 条事件，包括搜索和筛选范围外的记录。之后的新记录、当前任务和名单会保留。此操作无法撤销。</Text>
         : <Stack gap="sm">
             <Text>{detail}</Text>
             {switching ? <Box gap="xs">

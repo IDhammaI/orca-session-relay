@@ -10,7 +10,11 @@ export type Change = { [K in keyof Config]: { key: K; value: Config[K] } }[keyof
 export type Update = Change & { expected: string }
 export type Phase = 'scheduled' | 'sending' | 'accepted' | 'running' | 'attention' | 'resolved' | 'skipped'
 export type Chat = { id: string; title: string; project: string; agent: string }
-export type Entry = Chat & { at: number; phase: Phase; reason: string; count: number }
+export type Entry = Chat & {
+  at: number; phase: Phase; reason: string; count: number
+  // 仅用于展示一次恢复过程。旧记录没有这两个字段，count 仍由重试策略维护。
+  episode?: string; attempts?: number
+}
 export type Row = Entry & { due: number; token: number }
 export type Snapshot = {
   config: Config; rows: Row[]; muted: string[]; selected: string[]; history: Entry[]; delays: number[]

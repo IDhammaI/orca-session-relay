@@ -6,7 +6,9 @@ import {
   busy, changeSetting, confirmation, preferences, problem,
   refresh, section, selectTab, setup, snapshot
 } from './panel-state'
-import { History, Inbox, Sessions } from './panel-lists'
+import { Inbox } from './panel-inbox'
+import { Sessions } from './panel-sessions'
+import { History } from './panel-history'
 import { ScopePicker, type Props } from './panel-scope'
 import { Header, Placeholder, RetryPreview, Stage, Surface } from './panel-layout'
 import { ConfirmAction } from './panel-confirm'
@@ -69,9 +71,10 @@ function Settings({ data, disabled }: Props) {
 
 function Activity({ data, disabled }: Props) {
   const current = read(section)
+  const attention = data.rows.filter(r => r.phase === 'attention').length
   return <Box gap="md" grow minWidth={0}>
     <Tabs label="会话监测视图" value={current} onChange={selectTab}>
-      <Tab value="inbox" icon="activity" label={data.rows.length ? '动态 ' + data.rows.length : '动态'} />
+      <Tab value="inbox" icon="activity" label={attention ? '动态 ' + attention : '动态'} />
       <Tab value="sessions" icon="agent" label="会话" />
       <Tab value="history" icon="file-text" label="记录" />
     </Tabs>

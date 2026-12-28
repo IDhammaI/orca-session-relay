@@ -1,5 +1,6 @@
 import { atom, plugin, read, set, type PanelContext } from 'orca'
 import type { Action, Catalog, Change, Config, Snapshot } from './protocol'
+import type { Outcome } from './history'
 import { valid } from './policy'
 
 export type Section = 'inbox' | 'sessions' | 'history'
@@ -18,6 +19,8 @@ export const preferences = atom('relay.preferences', false, { persist: 'workspac
 export const catalog = atom<Catalog | null>(null)
 export const directoryState = atom<'idle' | 'loading' | 'failed'>('idle')
 export const listedOnly = atom(false)
+export const historyFilter = atom<'all' | Outcome>('all')
+export const expanded = atom('')
 export const query = atom('')
 export const page = atom(0)
 let signal: AbortSignal
@@ -69,13 +72,19 @@ export function selectTab(next: string) {
   set(section, next)
   set(feedback, '')
   set(listedOnly, false)
+  set(historyFilter, 'all')
   search('')
   if (next === 'sessions') void loadChats()
 }
 
 export function search(value: string) {
   set(query, value)
+  set(expanded, '')
   set(page, 0)
+}
+
+export function toggleDetails(key: string) {
+  set(expanded, read(expanded) === key ? '' : key)
 }
 
 export async function loadChats() {
@@ -170,7 +179,7 @@ export function act(action: Action) {
     return
   }
   const result = {
-    cancel: '已取消本次重试', dismiss: '已标为已处理',
+    cancel: '已取消本次重试', dismiss: '已忽略本次提醒',
     select: data.config.enabled ? '已加入监测' : '已加入名单，监测仍未开启', deselect: '已移出监测名单',
     mute: '已暂停此会话', unmute: data.config.enabled ? '已恢复此会话的监测' : '已移出暂停列表，监测仍未开启'
   }

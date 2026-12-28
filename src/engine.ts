@@ -110,7 +110,15 @@ export class Engine {
     const at = this.clock.now()
     const seen = this.state.seen[chat.id]
     if (seen) seen.count = phase === 'resolved' ? 0 : count
-    const entry = { ...summary(chat), phase, reason, count, at }
+    const previous = this.row(chat.id)
+    // 展示编号不参与去重或重试决策。已提醒后出现独立故障时另起一组；
+    // 旧版活动项继续沿用无编号记录，直到该次处理结束。
+    const fresh = !previous || previous.phase === 'attention' && (phase === 'scheduled' || phase === 'attention')
+    const episode = fresh ? randomUUID() : previous.episode
+    const attempts = fresh ? 0 : (previous.attempts ?? previous.count) +
+      (phase === 'sending' ? 1 : previous.phase === 'sending' && count < previous.count ? -1 : 0)
+    const entry = { ...summary(chat), phase, reason, count, at,
+      ...(episode ? { episode, attempts: Math.max(0, attempts) } : {}) }
     const row = { ...entry, due, token: ++this.sequence }
     this.state.rows = this.state.rows.filter(r => r.id !== chat.id)
     if (phase !== 'resolved' && phase !== 'skipped') this.state.rows.unshift(row)
@@ -315,7 +323,7 @@ export class Engine {
             !(op === 'cancel' && row.phase === 'scheduled' || op === 'dismiss' && row.phase === 'attention'))
           throw new Error('记录已更新，请刷新')
         this.fence(id)
-        this.record(row, 'skipped', op === 'cancel' ? '已取消本次重试' : '已标记处理', row.count)
+        this.record(row, 'skipped', op === 'cancel' ? '已取消本次重试' : '已忽略本次提醒', row.count)
       }
       return this.commit()
     })

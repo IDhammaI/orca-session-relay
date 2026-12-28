@@ -19,6 +19,8 @@ function validEntry(e: Entry): boolean {
   return !!e && validId(e.id) && short(e.title,96) && short(e.agent,32) && short(e.project,80)
     && short(e.reason,80) && phases.includes(e.phase) && integer(e.at) && e.at <= 8.64e15
     && integer(e.count) && e.count <= 5
+    && (e.episode === undefined || validId(e.episode))
+    && (e.attempts === undefined || integer(e.attempts))
 }
 export function restore(raw: unknown): State {
   const state = raw as State
