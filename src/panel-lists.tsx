@@ -12,7 +12,7 @@ const phases: Record<Phase, { name: string; tone: Tone; priority: number }> = {
   attention: { name: '需要处理', tone: 'warning', priority: 0 },
   scheduled: { name: '等待重试', tone: 'accent', priority: 1 },
   sending: { name: '发送中', tone: 'accent', priority: 2 },
-  accepted: { name: '已送达', tone: 'neutral', priority: 3 },
+  accepted: { name: '已接收', tone: 'neutral', priority: 3 },
   running: { name: '运行中', tone: 'neutral', priority: 4 },
   resolved: { name: '已完成', tone: 'success', priority: 5 },
   skipped: { name: '已跳过', tone: 'neutral', priority: 6 }

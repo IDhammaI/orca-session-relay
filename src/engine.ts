@@ -1,10 +1,13 @@
-import type { OrcaWorkerApi, PluginEvents } from 'orca/worker'
-import type { Action, Chat, Config, Change, Row, Snapshot, Phase } from './protocol'
+import type { OrcaWorkerApi } from 'orca/worker'
+import { Incidents, maxAge, type Status } from './incidents'
+import { randomUUID } from 'node:crypto'
+import type { Action, Catalog, Chat, Config, Change, Row, Snapshot, Phase, Update } from './protocol'
 import { localId, summary, validId, type Backend, type Incident, type Receipt } from './cli'
-import { defaults, configOf, inScope, maxList, schedule, valid } from './policy'
+import { defaults, configOf, inScope, maxList, samePolicy, schedule, valid } from './policy'
+import { Slots } from './slots'
+import { Tracking, attentionLifetime, type Result } from './tracking'
 import { maxActive, maxHistory, maxRecent, restore, type Stamp } from './state'
 
-type Status = PluginEvents['agent.status.changed']
 export type Clock = {
   now(): number
   later(fn: () => Promise<void>, delay: number): () => void
@@ -17,10 +20,14 @@ const realClock: Clock = {
   }
 }
 const key = 'relay.state.v1'
-const maxAge = 120_000
 
 export class Engine {
   private config: Config = { ...defaults }
+  private policyId = randomUUID()
+  private slots = new Slots()
+  private catalog?: Promise<Catalog>
+  private suspended = 0
+  private preparing = new Map<string, number>()
   private state = restore(null)
   private revision = 0
   private sequence = 0
@@ -29,12 +36,15 @@ export class Engine {
   private queue = Promise.resolve()
   private tickets = new Map<string, number>()
   private stops = new Map<string, () => void>()
-  private recent = new Map<string, { at: number; type: string }>()
+  private incidents = new Incidents()
   private started = 0
   private trackingFrom = 0
   private includedAt = new Map<string, number>()
 
-  constructor(private orca: OrcaWorkerApi, private api: Backend, private clock = realClock) {}
+  private tracking: Tracking
+  constructor(private orca: OrcaWorkerApi, private api: Backend, private clock = realClock) {
+    this.tracking = new Tracking(api, clock, this.slots, (row, result) => this.finish(row, result))
+  }
 
   // 只串行化短事务，等待 CLI 期间仍可取消，其他会话独立计时。
   private transaction<T>(work: () => Promise<T>): Promise<T> {
@@ -57,7 +67,9 @@ export class Engine {
     // worker 重启不能证明先前的发送结果，绝不重放旧任务。
     for (const r of [...this.state.rows]) {
       if (!this.covers(r.id)) this.record(r, 'skipped', '已移出监测范围', r.count)
+      else if (this.clock.now() - r.at >= attentionLifetime) this.record(r, 'skipped', '旧任务已归档，请核对原会话', r.count)
       else if (r.phase !== 'attention') this.record(r, 'attention', '监测曾中断，请核对原会话', r.count)
+      else this.tracking.update(r)
     }
     try { await this.commit() } catch { /* 存储异常已通过状态栏和面板显示。 */ }
   }
@@ -65,9 +77,13 @@ export class Engine {
   dispose() {
     this.stopped = true
     this.fence()
+    this.tracking.dispose()
+    this.slots.cancel()
   }
 
   private fence(id?: string) {
+    if (id) this.slots.cancel(id)
+    else for (const key of this.tickets.keys()) this.slots.cancel(key)
     if (id) {
       this.tickets.delete(id)
       this.stops.get(id)?.()
@@ -86,16 +102,19 @@ export class Engine {
     return Math.max(this.trackingFrom, this.includedAt.get(id) ?? 0)
   }
   private current(id: string, ticket: number) {
-    return !this.stopped && !this.warning && this.config.enabled && this.covers(id)
+    return !this.stopped && !this.warning && !this.suspended && this.config.enabled && this.covers(id)
       && this.tickets.get(id) === ticket
   }
   private row(id: string) { return this.state.rows.find(r => r.id === id) }
   private record(chat: Chat, phase: Phase, reason: string, count: number, due = 0) {
     const at = this.clock.now()
+    const seen = this.state.seen[chat.id]
+    if (seen) seen.count = phase === 'resolved' ? 0 : count
     const entry = { ...summary(chat), phase, reason, count, at }
     const row = { ...entry, due, token: ++this.sequence }
     this.state.rows = this.state.rows.filter(r => r.id !== chat.id)
     if (phase !== 'resolved' && phase !== 'skipped') this.state.rows.unshift(row)
+    if (!this.warning && !this.stopped) this.tracking.update(row)
     if (phase !== 'sending') this.state.history.unshift(entry)
     this.state.history.length = Math.min(maxHistory, this.state.history.length)
     return row
@@ -105,11 +124,13 @@ export class Engine {
     return structuredClone({
       config: this.config, delays: schedule(this.config), rows: this.state.rows,
       history: this.state.history, muted: this.state.muted, selected: this.state.selected, at: this.clock.now(),
-      started: this.started, revision: this.revision, warning: this.warning, capacity: this.state.rows.length >= maxActive
+      started: this.started, revision: this.revision, policyId: this.policyId,
+      warning: this.warning, capacity: this.state.rows.length >= maxActive
     })
   }
   private halt(message: string) {
     this.fence()
+    this.tracking.dispose()
     this.warning = message
     for (const r of [...this.state.rows]) {
       if (r.phase === 'scheduled' || r.phase === 'sending') {
@@ -156,6 +177,28 @@ export class Engine {
 
   async read() { return this.transaction(async () => this.snapshot()) }
 
+  private async finish(row: Row, result: Result) {
+    const success = result === 'success'
+    const reason = success ? '原请求已完成' : row.phase === 'attention' ? '待处理项已归档，请查看原会话'
+      : result === 'failed' ? '原请求未成功，请查看原会话' : result === 'expired'
+        ? '跟踪超时，请核对原会话，未补发' : '无法确认原请求结果，请核对原会话'
+    const alert = await this.transaction(async () => {
+      if (this.stopped || this.warning || !this.tracking.matches(row, result === 'expired') ||
+          this.row(row.id)?.token !== row.token) return false
+      this.record(row, success ? 'resolved' : 'skipped', reason, row.count)
+      await this.commit()
+      return !success && row.phase !== 'attention'
+    }).catch(() => false)
+    if (alert) await this.notify(reason)
+  }
+
+  list() {
+    return this.catalog ??= this.slots.run('catalog', () => this.api.list()).then(data => {
+      if (!data) throw new Error('列表不可用')
+      return data
+    }).finally(() => { this.catalog = undefined })
+  }
+
   private async settings(change?: Change) {
     try {
       if (change) await this.orca.settings.set(change.key, change.value)
@@ -166,31 +209,74 @@ export class Engine {
     }
   }
 
-  configure(change?: Change) {
-    if (change && !valid(change)) throw new Error('无效的设置')
-    if (change && change.key !== 'notify' && this.config[change.key] !== change.value) this.fence()
+  configure(change: Update) {
+    if (!valid(change)) throw new Error('无效的设置')
+    return this.sync(change.key !== 'notify' && change.expected === this.policyId &&
+      this.config[change.key] !== change.value, change)
+  }
+
+  settingsChanged(key: string) {
+    return this.sync(key !== 'notify')
+  }
+
+  private sync(block: boolean, change?: Update) {
+    // 回调入口就使发前检查失效，不等正在写入的事务结束。
+    if (block) {
+      this.suspended++
+      this.fence()
+    }
     return this.transaction(async () => {
-      if (this.warning) throw new Error('请先恢复插件存储')
-      const next = await this.settings(change)
-      const old = this.config
-      this.config = next
-      if ((!old.enabled && next.enabled) || old.scope !== next.scope) {
-        this.trackingFrom = this.clock.now()
-        this.includedAt.clear()
-      }
-      if (old.enabled !== next.enabled || old.mode !== next.mode || old.scope !== next.scope ||
-          old.limit !== next.limit || old.delay !== next.delay) {
-        this.fence()
-        for (const r of [...this.state.rows]) {
-          if (!this.covers(r.id)) this.record(r, 'skipped', '已移出监测范围', r.count)
-          else if (r.phase === 'scheduled') this.record(r, 'skipped', '策略已变更，本次重试已取消', r.count)
-          else if (!next.enabled && r.phase !== 'attention')
-            this.record(r, 'skipped', '监测已暂停，请在原会话确认进度', r.count)
+      try {
+        if (this.warning || this.stopped) throw new Error('监测不可用')
+        let next = await this.settings()
+        let conflict = false
+        if (change) {
+          // 同时核对面板版本和宿主实际设置，覆盖另一窗口的推送还没到达的情况。
+          conflict = change.expected !== this.policyId || !samePolicy(this.config, next) ||
+            next.notify !== this.config.notify
+          if (!conflict && next[change.key] !== change.value) {
+            const intended = { ...next, [change.key]: change.value }
+            next = await this.settings(change)
+            if (next[change.key] !== change.value || !samePolicy(intended, next)) {
+              // 宿主没有原子多键写入。写入期间发生冲突时不得以更宽的范围继续发送。
+              if (next.enabled && change.key !== 'notify') {
+                next = await this.settings({ key: 'enabled', value: false })
+                if (next.enabled) {
+                  this.halt('无法确认设置已生效，已暂停发送。请在 Orca 设置中核对。')
+                  throw new Error('设置未生效')
+                }
+              }
+              conflict = true
+            }
+          }
         }
-        return this.commit()
+        const snapshot = await this.applyConfig(next, block)
+        return conflict ? { ...snapshot, conflict: true as const } : snapshot
+      } finally {
+        if (block) this.suspended--
       }
-      return this.publish()
     })
+  }
+
+  private async applyConfig(next: Config, revoked = false) {
+    const old = this.config
+    const changed = !samePolicy(old, next)
+    if (changed || old.notify !== next.notify) this.policyId = randomUUID()
+    this.config = next
+    if (!changed && !revoked) return this.publish()
+    this.fence()
+    if (changed) {
+      this.trackingFrom = this.clock.now()
+      this.includedAt.clear()
+    }
+    // 即使回读时已切回原值，也不能留下没有计时器的等待项。
+    for (const r of [...this.state.rows]) {
+      if (!this.covers(r.id)) this.record(r, 'skipped', '已移出监测范围', r.count)
+      else if (r.phase === 'scheduled') this.record(r, 'skipped', '策略已变更，本次重试已取消', r.count)
+      else if (!next.enabled && r.phase !== 'attention')
+        this.record(r, 'skipped', '监测已暂停，请在原会话确认进度', r.count)
+    }
+    return this.commit()
   }
 
   act(action: Action) {
@@ -198,10 +284,12 @@ export class Engine {
     const { op, id } = action
     if ((op === 'mute' && this.config.scope === 'all' && this.state.muted.length < maxList) ||
         (op === 'deselect' && this.config.scope === 'selected')) this.fence(id)
-    if (op === 'cancel' && this.row(id)?.phase === 'scheduled' && this.row(id)?.token === action.token) this.fence(id)
+    const interrupted = op === 'cancel' && action.token !== undefined && this.preparing.get(id) === action.token
+    if (interrupted || op === 'cancel' && this.row(id)?.phase === 'scheduled' && this.row(id)?.token === action.token) this.fence(id)
     return this.transaction(async () => {
       if (this.warning) throw new Error('请先恢复插件存储')
       const row = this.row(id)
+      if (interrupted && !row) return this.snapshot()
       if (op === 'mute' || op === 'unmute' || op === 'select' || op === 'deselect') {
         const selected = op === 'select' || op === 'deselect'
         if (this.config.scope !== (selected ? 'selected' : 'all')) throw new Error('监测范围已变更')
@@ -211,6 +299,7 @@ export class Engine {
         if (add && list.length >= maxList) throw new Error('名单已满')
         if (add) list.push(id)
         else list.splice(list.indexOf(id), 1)
+        this.policyId = randomUUID()
         if (!this.covers(id)) {
           this.fence(id)
           this.includedAt.delete(id)
@@ -243,33 +332,30 @@ export class Engine {
 
   async status(event: Status) {
     const id = localId(event.paneKey)
-    if (!id || this.stopped || this.warning || !this.config.enabled || !this.covers(id)) return
-    const at = event.receivedAt
-    const now = this.clock.now()
-    if (!Number.isSafeInteger(at) || at < Math.max(this.since(id), now - maxAge) || at > now + 5000) return
-    const main = event.mainAgent
-    const turn = main && Number.isSafeInteger(main.stateStartedAt) && main.stateStartedAt > 0 ? main.stateStartedAt : at
-    const outcome = main?.outcome
-    const type = event.state + (outcome || '')
-    const last = this.recent.get(id)
-    if (last && (last.at > at || last.at === at && last.type === type)) return
-    const prev = this.state.seen[id]
-    if (prev && (prev.at > at || prev.turn > turn)) return
-    const failed = event.state === 'done' && (!main || main.state === 'done') &&
-      (outcome === 'failure' || !outcome)
-    if (failed && prev && (prev.turn === turn || prev.at === at)) return
-    // 重复完成事件没有稳定的 turn 标识时，保留原计时器。到期仍要复核同一故障。
-    if (failed && (this.row(id)?.phase === 'scheduled' || !this.room(id))) return
-
-    this.recent.set(id, { at, type })
-    if (this.recent.size > 500) this.recent.delete(this.recent.keys().next().value!)
+    // 同一写入也会触发 settings.onDidChange；读回完成后再按新配置处理紧邻的状态。
+    if (this.suspended) await this.queue
+    if (!id || this.stopped || this.warning || this.suspended || !this.config.enabled || !this.covers(id)) return
+    const decision = this.incidents.observe(id, event, this.state.seen[id], this.since(id), this.clock.now())
+    if (!decision) return
+    const outcome = event.mainAgent?.outcome
+    if (decision.failed && (!this.room(id) || !this.tickets.has(id) && this.tickets.size >= maxActive)) return
     // 即使旧的 CLI 复核尚未返回，新状态也使旧任务立刻失效。
     this.fence(id)
-    if (!failed) {
-      if (!this.row(id)) return
+    if (!decision.failed) {
+      if (!this.row(id) && !this.state.seen[id]) return
       return this.transaction(async () => {
+        if (this.stopped || this.warning) return
         const row = this.row(id)
-        if (!row) return
+        const seen = this.state.seen[id]
+        if (seen) {
+          if (event.state === 'working') seen.working = event.receivedAt
+          else delete seen.working
+        }
+        if (!row) {
+          if (seen && (event.state === 'working' || outcome === 'success')) seen.count = 0
+          if (seen) await this.persist()
+          return
+        }
         if (event.state === 'working') {
           if (row.phase === 'running') return
           this.record(row, 'running', '原会话正在运行', row.phase === 'attention' ? 0 : row.count)
@@ -282,18 +368,23 @@ export class Engine {
         await this.commit()
       })
     }
+    this.tracking.supersede(id)
     const ticket = ++this.sequence
     this.tickets.set(id, ticket)
     try {
-      await this.onFailure(id, event, { at, turn, touched: 0 }, ticket)
+      await this.slots.run(id, async () => {
+        if (!this.current(id, ticket)) return
+        await this.onFailure(id, event, decision.stamp, ticket, decision.proven)
+      })
     } finally {
       if (!this.stops.has(id) && this.tickets.get(id) === ticket) this.tickets.delete(id)
     }
   }
 
-  private async onFailure(id: string, event: Status, stamp: Stamp, ticket: number) {
+  private async onFailure(id: string, event: Status, stamp: Stamp, ticket: number, proven: boolean) {
     const { at } = stamp
     const prev = this.state.seen[id]
+    if (this.clock.now() - at > maxAge) return this.skip(id, ticket, '状态事件已过期')
     let incident: Incident | null
     try { incident = await this.api.inspect(id, event.paneKey) }
     catch {
@@ -306,17 +397,18 @@ export class Engine {
     if (!this.current(id, ticket)) return
     if (!incident) return this.skip(id, ticket, '当前会话无需重试')
     const { target, failure } = incident
-    // 对同一次失败的重复状态事件按标签更新时间去重。
+    // 新轮次仍需有更新后的故障来源；更新时间本身不构成新轮次。
     stamp.touched = target.updated
-    if (prev && prev.touched >= target.updated) return
-    if (target.id !== id || target.pane !== event.paneKey ||
+    if (prev && prev.touched >= target.updated) return this.skip(id, ticket, '未确认新的故障')
+    if (target.id !== id || target.pane !== event.paneKey || this.clock.now() - at > maxAge ||
         target.updated < Math.max(this.since(id), at - maxAge) || target.updated > this.clock.now() + 5000) {
       return this.skip(id, ticket, '会话时间已过期')
     }
+    if (!proven && failure.retry) return this.attention(target, ticket, '无法确认故障轮次，未发送', stamp)
     if (!failure.retry || this.config.mode === 'notify') {
       return this.attention(target, ticket, failure.reason, stamp)
     }
-    const count = this.row(id)?.count || 0
+    const count = this.row(id)?.count ?? prev?.count ?? 0
     if (count >= this.config.limit) {
       return this.attention(target, ticket, failure.reason + '，已达重试上限', stamp)
     }
@@ -329,10 +421,10 @@ export class Engine {
       if (this.current(id, ticket)) {
         this.stops.set(id, this.clock.later(async () => {
           this.stops.delete(id)
-          try { await this.retry(incident, row, ticket) }
+          try { await this.slots.run(id, () => this.retry(incident, row, ticket)) }
           catch { this.orca.log('重试未完成，请核对原会话') }
           finally { if (this.tickets.get(id) === ticket) this.tickets.delete(id) }
-        }, delay))
+        }, Math.max(0, row.due - this.clock.now())))
       }
     })
   }
@@ -342,9 +434,6 @@ export class Engine {
   }
   private remember(id: string, stamp: Stamp) {
     this.state.seen[id] = stamp
-    for (const [other, saved] of Object.entries(this.state.seen)) {
-      if (saved.at < this.clock.now() - maxAge && !this.row(other)) delete this.state.seen[other]
-    }
     const ids = Object.keys(this.state.seen)
     if (ids.length > maxRecent) {
       const oldest = ids.filter(other => other !== id && !this.row(other))
@@ -366,8 +455,9 @@ export class Engine {
   private async attention(chat: Chat, ticket: number, reason: string, stamp?: Stamp) {
     const committed = await this.transaction(async () => {
       if (!this.current(chat.id, ticket) || !this.room(chat.id)) return false
+      const count = this.row(chat.id)?.count ?? this.state.seen[chat.id]?.count ?? 0
       if (stamp) this.remember(chat.id, stamp)
-      this.record(chat, 'attention', reason, this.row(chat.id)?.count || 0)
+      this.record(chat, 'attention', reason, count)
       await this.commit()
       return true
     })
@@ -382,7 +472,7 @@ export class Engine {
     try { check = await this.api.inspect(id, initial.target.pane) }
     catch { return this.attention(row, ticket, '复核失败，未发送') }
     if (!this.current(id, ticket)) return
-    if (!check || !check.failure.retry || check.failure.reason !== initial.failure.reason ||
+    if (!check || !check.failure.retry || check.failure.reason !== initial.failure.reason || check.frame !== initial.frame ||
         check.target.workspace !== initial.target.workspace || check.target.updated !== initial.target.updated ||
         check.target.agent !== row.agent || check.target.id !== id || check.target.pane !== initial.target.pane) {
       return this.skip(id, ticket, '会话状态已变化，未发送')
@@ -393,35 +483,49 @@ export class Engine {
       if (!this.current(id, ticket) || this.row(id)?.token !== row.token) return
       const active = await this.settings()
       if (!this.current(id, ticket)) return
-      if (!active.enabled || active.mode !== 'retry' || active.limit !== this.config.limit || active.limit <= row.count ||
-          active.scope !== this.config.scope || !inScope(active.scope, this.state, id) ||
-          active.delay !== this.config.delay || this.clock.now() > row.due + 30_000) {
-        this.record(row, 'skipped', '发送条件已变化', row.count)
-        await this.commit()
+      if (!samePolicy(active, this.config) || active.mode !== 'retry' || row.count >= active.limit) {
+        await this.applyConfig(active, true)
         return
       }
-      // 请求前持久登记，存储不可用则停止。不可撤销的发送不占用事务队列。
-      marker = this.record(row, 'sending', '正在发送', row.count + 1).token
-      await this.persist()
-      if (!this.current(id, ticket)) {
-        this.record(row, 'skipped', '已取消发送', row.count)
-        await this.commit()
-        return
+      // 保留面板上的旧 token 直到真正交给 Orca，登记过程也能接受取消。
+      this.preparing.set(id, row.token)
+      try {
+        marker = this.record(row, 'sending', '正在发送', row.count + 1).token
+        await this.persist()
+        const final = await this.settings()
+        const now = this.clock.now()
+        // 最后一次读取后到启动 send 间不让出执行权，不能再排入另一个异步队列。
+        if (!this.current(id, ticket) || this.row(id)?.token !== marker ||
+            !samePolicy(active, final) || !inScope(final.scope, this.state, id) ||
+            now < row.due || now > row.due + 30_000) {
+          if (this.stopped) return
+          this.record(row, 'skipped', '发送条件已变化，未发送', row.count)
+          if (!samePolicy(final, this.config)) await this.applyConfig(final)
+          else await this.commit()
+          return
+        }
+        receipt = this.api.send(id).catch(() => 'unknown' as const)
+        this.publish()
+      } finally {
+        this.preparing.delete(id)
       }
-      receipt = this.api.send(id).catch(() => 'unknown' as const)
-      this.publish()
     })
 
     if (!receipt) return
     const result = await receipt
-    const reason = result === 'accepted' ? '已送达，等待原会话响应'
+    const accepted = typeof result === 'object'
+    const reason = accepted ? '已接收，等待原会话响应'
       : result === 'refused' ? 'Orca 拒绝了本次请求' : '回执未知，请核对原会话'
     const saved = await this.transaction(async () => {
-      if (this.row(id)?.token !== marker || this.stopped) return false
-      this.record(row, result === 'accepted' ? 'accepted' : 'attention', reason, row.count + 1)
+      if (this.stopped || this.warning) return false
+      // 原会话可能已转为 working，仍能核对同一次请求，但不能用接收回执覆盖新状态。
+      if (accepted) this.tracking.attach(id, marker, result.requestId)
+      const pending = this.row(id)
+      if (pending?.token !== marker || !this.tracking.matches(pending)) return false
+      this.record(row, accepted ? 'accepted' : 'attention', reason, row.count + 1)
       await this.commit()
       return true
     })
-    if (saved && result !== 'accepted' && this.current(id, ticket)) await this.notify(reason)
+    if (saved && !accepted && this.current(id, ticket)) await this.notify(reason)
   }
 }

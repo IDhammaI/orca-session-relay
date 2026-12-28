@@ -4,7 +4,7 @@ import { valid } from './policy'
 
 export type Section = 'inbox' | 'sessions' | 'history'
 type Confirmation =
-  | { kind: 'enable'; change: Change; original: Config; selection: string }
+  | { kind: 'enable'; change: Change; original: Config; expected: string }
   | { kind: 'clear'; through: number; count: number; started: number }
 
 export const snapshot = atom<Snapshot | null>(null)
@@ -41,16 +41,12 @@ function accept(next: Snapshot) {
   const pending = read(confirmation)
   if (!pending) return
   const changed = pending.kind === 'enable'
-    ? pending.selection !== signature(next) || (Object.keys(pending.original) as (keyof Config)[]).some(k => pending.original[k] !== next.config[k])
+    ? pending.expected !== next.policyId || (Object.keys(pending.original) as (keyof Config)[]).some(k => pending.original[k] !== next.config[k])
     : pending.started !== next.started || !next.history.some(e => e.at <= pending.through)
   if (next.warning || changed) {
     set(confirmation, null)
     set(feedback, '状态已更新，请重新确认。')
   }
-}
-
-function signature(data: Snapshot) {
-  return [data.started, ...data.muted, '|', ...data.selected].join(',')
 }
 
 export function manageChats() {
@@ -121,17 +117,21 @@ function writable() {
   return data && !data.warning && !read(busy) && !read(problem) && !read(confirmation) ? data : null
 }
 
-async function save(request: () => Promise<Snapshot>, confirmed: (data: Snapshot) => boolean, message: string) {
+async function save(request: () => Promise<Snapshot & { conflict?: true }>, confirmed: (data: Snapshot) => boolean, message: string) {
   if (!writable()) return
   const current = signal
   set(busy, 'write')
   set(feedback, '')
   try {
-    const result = await request()
+    const { conflict, ...result } = await request()
     if (current.aborted) return
     accept(result)
     const latest = read(snapshot)!
     if (latest.warning) return
+    if (conflict) {
+      set(feedback, '设置或名单已更新，请核对后重新确认。')
+      return
+    }
     if (!confirmed(result) || !confirmed(latest)) set(problem, '变更未生效，请刷新核对。')
     else set(feedback, message)
   } catch {
@@ -141,11 +141,11 @@ async function save(request: () => Promise<Snapshot>, confirmed: (data: Snapshot
   }
 }
 
-function configure(change: Change) {
+function configure(change: Change, expected: string) {
   const waiting = change.key !== 'notify' && read(snapshot)!.rows.some(r => r.phase === 'scheduled')
   const message = waiting ? '已保存，等待中的重试已取消。' : change.key === 'enabled'
     ? change.value ? '已开启监测' : '已暂停监测' : '设置已保存'
-  return save(() => plugin.request('relay.config', change, { signal }),
+  return save(() => plugin.request('relay.config', { ...change, expected }, { signal }),
     data => data.config[change.key] === change.value, message)
 }
 
@@ -155,10 +155,10 @@ export function changeSetting(change: Change) {
   if ((change.key === 'limit' || change.key === 'delay') && data.config.mode !== 'retry') return
   if (change.key === 'enabled' && change.value ||
       data.config.enabled && (change.key === 'scope' || change.key === 'mode' && change.value === 'retry')) {
-    set(confirmation, { kind: 'enable', change, original: data.config, selection: signature(data) })
+    set(confirmation, { kind: 'enable', change, original: data.config, expected: data.policyId })
     return
   }
-  return configure(change)
+  return configure(change, data.policyId)
 }
 
 export function act(action: Action) {
@@ -192,7 +192,7 @@ export function askClear() {
 export function confirm(pending: Confirmation) {
   if (pending !== read(confirmation)) return
   set(confirmation, null)
-  if (pending.kind === 'enable') return configure(pending.change)
+  if (pending.kind === 'enable') return configure(pending.change, pending.expected)
   const { through } = pending
   return save(() => plugin.request('relay.clear', { through }, { signal }),
     data => data.history.every(r => r.at > through), '已清空确认前的记录')

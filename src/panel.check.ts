@@ -24,11 +24,11 @@ const rows = [
 const history = [
   task(4, '整理项目变更', 'resolved', '原会话已完成'),
   task(5, '导出月报', 'skipped', '已取消本次重试'),
-  task(6, '适配小屏布局', 'accepted', '已送达，等待原会话响应')
+  task(6, '适配小屏布局', 'accepted', '已接收，等待原会话响应')
 ]
 const live: Snapshot = {
   config: { ...defaults, enabled: true }, delays: schedule(defaults), history, rows,
-  started: now - 600_000, revision: 2, at: now, capacity: false, warning: '', muted: [], selected: []
+  started: now - 600_000, revision: 2, policyId: 'demo', at: now, capacity: false, warning: '', muted: [], selected: []
 }
 const prefs = { workspace: { 'relay.preferences': true } }
 const sessions = { workspace: { 'relay.section': 'sessions' } }

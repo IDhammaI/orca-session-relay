@@ -12,9 +12,9 @@ export async function connect(orca: OrcaWorkerApi, api: Backend, clock?: Clock) 
     orca.panels.handle('relay.config', change => engine.configure(change)),
     orca.panels.handle('relay.act', action => engine.act(action)),
     orca.panels.handle('relay.clear', ({ through }) => engine.clear(through)),
-    orca.panels.handle('relay.sessions', () => api.list()),
-    orca.settings.onDidChange(() => {
-      void engine.configure().catch(() => orca.log('无法同步插件设置'))
+    orca.panels.handle('relay.sessions', () => engine.list()),
+    orca.settings.onDidChange(({ key }) => {
+      void engine.settingsChanged(key).catch(() => orca.log('无法同步插件设置'))
     }),
     orca.events.on('agent.status.changed', async event => {
       try { await engine.status(event) }

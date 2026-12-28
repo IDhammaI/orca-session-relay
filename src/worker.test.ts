@@ -1,66 +1,9 @@
-import { assert, mockHost, mountWorker, test } from 'orca/testing'
-import type { PluginEvents, OrcaWorkerApi } from 'orca/worker'
-import { connect } from './worker'
-import type { Clock } from './engine'
-import { type Backend, type Receipt, type Incident, backend, resolveCli } from './cli'
+import { assert, test } from 'orca/testing'
+import { type Receipt, type Incident, backend, resolveCli } from './cli'
 import { join } from 'node:path'
 import { classify, configOf, defaults, schedule } from './policy'
-import type { Config } from './protocol'
 import { restore } from './state'
-
-const id = '00000000-0000-4000-8000-000000000001'
-const other = '00000000-0000-4000-8000-000000000002'
-const pane = (key: string) => 'structured-agent-session-' + key + ':' + other
-type Status = PluginEvents['agent.status.changed']
-class FakeClock implements Clock {
-  time = 1_800_000_000_000
-  now = () => this.time
-  tasks = new Set<{ due: number; run: () => Promise<void> }>()
-  later(run: () => Promise<void>, ms: number) {
-    const task = { run, due: this.time + ms }
-    this.tasks.add(task)
-    return () => { this.tasks.delete(task) }
-  }
-  async advance(ms: number) {
-    this.time += ms
-    for (const task of [...this.tasks]) {
-      if (task.due <= this.time && this.tasks.delete(task)) await task.run()
-    }
-  }
-}
-
-async function fixture(config: Partial<Config> = { enabled: true }) {
-  const clock = new FakeClock()
-  const host = mockHost({ settings: config, results: { 'notifications.show': { delivered: true } } })
-  const sent: string[] = []
-  const checks: string[] = []
-  const target = (key = id, at = clock.now()) => ({
-    id: key, title: '示例会话', agent: 'codex', project: '项目', workspace: 'demo', pane: pane(key), updated: at
-  })
-  const incidents = new Map<string, Incident>()
-  const api: Backend = {
-    async list() { return { chats: [], truncated: false } },
-    async inspect(key) { checks.push(key); return structuredClone(incidents.get(key) || null) },
-    async send(key) { sent.push(key); return 'accepted' }
-  }
-  let dispose: () => void, orca!: OrcaWorkerApi
-  const mount = () => mountWorker({
-    default: async w => { orca = w; dispose = await connect(w,api,clock) },
-    deactivate: () => dispose()
-  }, { host })
-  const worker = await mount()
-  const state = () => worker.request('relay.get')
-  const event = (key = id, part: Partial<Status> = {}): Status => ({
-    workspaceId: 'demo', paneKey: pane(key), receivedAt: clock.now(), state: 'done',
-    mainAgent: { state:'done', outcome:'failure', stateStartedAt:clock.now() }, ...part
-  })
-  const emit = (e: Status) => worker.emit('agent.status.changed', e)
-  const fail = (key = id, text = '503 service unavailable') => {
-    incidents.set(key, { target: target(key), failure: classify(text) })
-    return emit(event(key))
-  }
-  return { api, sent, checks, host, orca, clock, worker, state, target, incidents, mount, fail, event, emit }
-}
+import { fixture, id, other, pane } from './worker-fixture'
 
 test('首次安装不读取或发送，状态能同步到面板', async () => {
   const f = await fixture({})
@@ -72,7 +15,7 @@ test('首次安装不读取或发送，状态能同步到面板', async () => {
   assert.equal(f.worker.posts[0].event, 'relay.changed')
 })
 
-test('重复故障不会重复排队或提前取消，送达与完成分别显示', async () => {
+test('重复故障不会重复排队或提前取消，接收与完成分别显示', async () => {
   const f = await fixture()
   await f.fail()
   await f.clock.advance(500)
@@ -134,8 +77,8 @@ test('只提醒、关闭通知、不可恢复错误都不会发送', async () =>
   const f=await fixture({enabled:true,mode:'notify'})
   await f.fail()
   assert.equal((await f.state()).rows[0].phase,'attention')
-  await f.worker.request('relay.config',{key:'notify',value:false})
-  await f.worker.request('relay.config',{key:'mode',value:'retry'})
+  await f.configure({key:'notify',value:false})
+  await f.configure({key:'mode',value:'retry'})
   await f.fail(other,'认证超时')
   await f.clock.advance(60000)
   assert.equal(f.host.callsOf('notifications.show').length,1)
@@ -149,7 +92,7 @@ test('暂停、只提醒和调整间隔都会取消等待中的旧重试', async
     {key:'limit',value:2},{key:'delay',value:'30'}] as const) {
     const f=await fixture()
     await f.fail()
-    await f.worker.request('relay.config',change)
+    await f.configure(change)
     await f.clock.advance(180000)
     assert.equal(f.sent.length,0)
     assert.equal((await f.state()).rows.length,0)
@@ -170,7 +113,7 @@ test('取消或单独暂停不能影响另一个会话，过期按钮无效', as
       await f.fail()
       assert.deepEqual((await f.state()).muted,[id])
       await f.worker.request('relay.act',{id,op:'unmute'})
-      assert.equal(f.clock.tasks.size,0)
+      assert.deepEqual((await f.state()).rows.map(r=>r.id),[other])
     }
   }
 })
@@ -261,7 +204,7 @@ test('重启不重放未确认任务，重复的旧故障不会创建新任务',
   await f.clock.advance(60000)
   assert.deepEqual(f.sent,[])
   assert.equal((await worker.request('relay.get')).rows[0].phase,'attention')
-  assert.equal(f.clock.tasks.size,0)
+  assert.equal(f.clock.tasks.size,1)
   await worker.deactivate()
 })
 
@@ -287,7 +230,7 @@ test('较晚到达的发送回执不能覆盖新的工作状态',async () => {
   const running=f.clock.advance(5000)
   await started
   await f.emit(f.event(id,{state:'working',mainAgent:undefined}))
-  ack('accepted')
+  ack({ status: 'accepted', requestId: other })
   await running
   assert.equal((await f.state()).rows[0].phase,'running')
 })
@@ -295,7 +238,7 @@ test('较晚到达的发送回执不能覆盖新的工作状态',async () => {
 const place={orcaSessionId:id,agent:'codex',kind:'chat',hostId:'local',state:'done',
   paneKey:pane(id),worktreeId:'demo',updatedAt:1_800_000_000_000,title:'组件列表',repo:'项目',workspace:'demo'}
 const info={orcaSessionId:id,kind:'chat',places:[place]}
-const last={orcaSessionId:id,agent:'codex',kind:'chat',entries:[{kind:'error',text:'HTTP 503'}]}
+const last={state:'done',orcaSessionId:id,agent:'codex',kind:'chat',entries:[{kind:'error',text:'HTTP 503'}]}
 
 test('CLI 仅向原会话发送固定文本，不设置模型、不创建会话',async () => {
   const calls:string[][]=[]
@@ -303,11 +246,11 @@ test('CLI 仅向原会话发送固定文本，不设置模型、不创建会话'
     calls.push(args)
     if(args[0]==='show') return info
     if(args[0]==='read') return last
-    return {status:'accepted',orcaSessionId:id}
+    return {status:'accepted',orcaSessionId:id,requestId:other}
   })
   const incident=await api.inspect(id,pane(id))
   assert.equal(incident?.failure.retry,true)
-  assert.equal(await api.send(id),'accepted')
+  assert.deepEqual(await api.send(id),{ status:'accepted', requestId:other })
   const to='orca_session_id:'+id
   assert.deepEqual(calls,[['show',to],['read',to,'--limit','1'],['send',to,'继续']])
   assert.equal(await api.send('invalid'),'unknown')
@@ -322,7 +265,8 @@ test('目标不唯一、远端、终端、错会话、进行中、正文含错�
     const api=backend(async args=>{assert.equal(args[0],'show');return show})
     assert.equal(await api.inspect(id,pane(id)),null)
   }
-  for(const change of [{orcaSessionId:other},{state:'working'},{agent:'different'},
+  for(const change of [{orcaSessionId:other},{state:'working'},{state:undefined},{state:null},{agent:'different'},
+    {hostId:'remote'},{paneKey:pane(other)},
     {entries:[{kind:'assistant',text:'503'}]},{entries:[]}]) {
     const api=backend(async args=>args[0]==='show'?info:{...last,...change})
     assert.equal(await api.inspect(id,pane(id)),null)
@@ -341,8 +285,8 @@ test('首次启用时不会补做监测开始前的故障',async () => {
   const f=await fixture({})
   const old=f.target()
   await f.clock.advance(5000)
-  await f.worker.request('relay.config',{key:'enabled',value:true})
-  f.incidents.set(id,{target:old,failure:classify('timeout')})
+  await f.configure({key:'enabled',value:true})
+  f.incidents.set(id,{target:old,failure:classify('请求超时')})
   await f.emit(f.event())
   await f.clock.advance(5000)
   assert.deepEqual(f.sent,[])
@@ -409,7 +353,7 @@ test('两份名单分开持久化，切换范围撤销计时器，旧按钮不�
   const f = await fixture()
   await f.worker.request('relay.act', { op: 'mute', id })
   await f.fail(other)
-  const first = await f.worker.request('relay.config', { key: 'scope', value: 'selected' })
+  const first = await f.configure({ key: 'scope', value: 'selected' })
   assert.deepEqual(first.muted, [id])
   assert.deepEqual(first.selected, [])
   assert.deepEqual(first.rows, [])
@@ -425,7 +369,7 @@ test('两份名单分开持久化，切换范围撤销计时器，旧按钮不�
   const saved = await next.request('relay.get')
   assert.equal(saved.config.scope, 'selected')
   assert.deepEqual([saved.muted, saved.selected], [[id], [id]])
-  const all = await next.request('relay.config', { key: 'scope', value: 'all' })
+  const all = await next.request('relay.config', { key: 'scope', value: 'all', expected: saved.policyId })
   assert.deepEqual(all.rows, [])
   await assert.rejects(next.request('relay.act', { op: 'deselect', id }))
   await f.clock.advance(5000)
@@ -441,7 +385,7 @@ test('仅所选：只提醒同样受范围约束，切换时未送出的请求�
   await f.fail(id)
   assert.deepEqual(f.checks, [id])
   assert.equal(f.host.callsOf('notifications.show').length, 1)
-  await f.worker.request('relay.config', { key: 'mode', value: 'retry' })
+  await f.configure({ key: 'mode', value: 'retry' })
   await f.clock.advance(20)
   await f.fail()
   const incident = f.incidents.get(id)!

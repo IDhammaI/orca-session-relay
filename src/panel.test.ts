@@ -29,7 +29,7 @@ const row = (n: number, phase: Phase): Row => ({
 })
 function data(changes: Partial<Snapshot> = {}): Snapshot {
   return { config: { ...defaults }, delays: schedule(defaults), rows: [], history: [], muted: [], selected: [],
-    revision: 1, started: now, warning: '', capacity: false, at: now, ...changes }
+    revision: 1, started: now, policyId: 'test', warning: '', capacity: false, at: now, ...changes }
 }
 
 async function start(requests: MockRequests, theme: 'dark' | 'light' = 'dark') {
@@ -342,7 +342,7 @@ test('等待用户确认时另一面板修改名单会撤销旧确认', async ()
   await p.press(button('设置'))
   await p.select({ label: '监测范围' }, 'selected')
   assert.ok(p.find(button('切换范围')))
-  await p.post('relay.changed', { ...snap, revision: 2, selected: [chat(2).id] })
+  await p.post('relay.changed', { ...snap, revision: 2, policyId: 'changed', selected: [chat(2).id] })
   assert.equal(p.find(button('切换范围')), null)
   assert.equal(p.valueOf({ label: '监测范围' }), 'all')
   assert.ok(p.find({ text: /状态已更新/ }))
@@ -389,4 +389,25 @@ test('目录刷新失败保留上次成功的列表，重试后换成新数据',
   assert.ok(p.find({ text: '示例 3' }))
   assert.equal(p.find({ text: '示例 1' }), null)
   assert.equal(p.find({ label: '无法读取本机会话' }), null)
+})
+
+test('确认携带发起时的策略版本，后台拒绝时展示实际设置并要求重新确认', async () => {
+  const before = data({ config: { ...defaults, mode: 'notify', scope: 'selected' } })
+  const after = data({ revision: 2, policyId: 'new' })
+  let expected = ''
+  const p = await start({
+    'relay.get': before,
+    'relay.config': change => {
+      expected = change.expected
+      return { ...after, conflict: true }
+    }
+  })
+  await p.toggle(power)
+  await p.press(button('开启提醒'))
+  assert.equal(expected, before.policyId)
+  assert.equal(p.valueOf(power), false)
+  assert.ok(p.find({ text: /请核对后重新确认/ }))
+  assert.equal(p.find({ text: '已开启监测' }), null)
+  await p.toggle(power)
+  assert.ok(p.find(button('开启重试')))
 })

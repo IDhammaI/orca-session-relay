@@ -2,7 +2,8 @@ import { validId } from './cli'
 import { maxList } from './policy'
 import type { Entry, Row } from './protocol'
 
-export type Stamp = { at: number; turn: number; touched: number }
+// turn=0 表示没有可验证的主代理时间。旧版本的回退时间仅作为去重下界。
+export type Stamp = { at: number; turn: number; touched: number; count?: number; working?: number }
 export type State = { rows: Row[]; muted: string[]; selected: string[]; history: Entry[]; seen: Record<string, Stamp> }
 // 给面板推送的 256 KiB 上限留出余量；已排队的任务不能被新任务挤掉。
 export const maxActive = 96
@@ -29,7 +30,9 @@ export function restore(raw: unknown): State {
       !validList(state.muted) || (state.selected !== undefined && !validList(state.selected)) ||
       !state.seen || typeof state.seen !== 'object' || Array.isArray(state.seen) ||
       Object.keys(state.seen).length > maxRecent ||
-      Object.entries(state.seen).some(([id,s])=>!validId(id) || !s || !integer(s.at) || !integer(s.turn) || !integer(s.touched)))
+      Object.entries(state.seen).some(([id,s])=>!validId(id) || !s || !integer(s.at) || !integer(s.turn) || !integer(s.touched) ||
+        s.count !== undefined && (!integer(s.count) || s.count > 5) ||
+        s.working !== undefined && !integer(s.working)))
     throw new Error('无法读取会话续航记录')
   // 旧记录只有排除列表；新模式必须由用户逐条选入，不从历史推断。
   return structuredClone({ ...state, selected: state.selected ?? [] })
