@@ -1,14 +1,14 @@
 import {
-  Box, Button, Callout, EmptyState, Grid, RadioGroup, Select, Separator, Stack, Switch, Tab, Tabs, Text, read
+  Box, Button, Callout, EmptyState, RadioGroup, Select, Stack, Switch, Tab, Tabs, Text, read
 } from 'orca'
-import type { Config, Snapshot } from './protocol'
+import type { Config } from './protocol'
 import {
   busy, changeSetting, confirmation, preferences, problem,
   refresh, section, selectTab, setup, snapshot
 } from './panel-state'
 import { History, Inbox, Sessions } from './panel-lists'
 import { ScopePicker, type Props } from './panel-scope'
-import { Header, Placeholder, Stage, Surface, timeLabel } from './panel-layout'
+import { Header, Placeholder, RetryPreview, Stage, Surface } from './panel-layout'
 import { ConfirmAction } from './panel-confirm'
 
 export { setup }
@@ -26,16 +26,10 @@ const modes = [
   { value: 'notify', label: '仅提醒' }
 ]
 
-function intervals(data: Snapshot) {
-  const times = data.delays.map(timeLabel)
-  return data.config.delay === 'backoff' && times.length > 1
-    ? '依次等待 ' + times.join('、') + '。' : '每次重试前等待 ' + times[0] + '。'
-}
-
 function Settings({ data, disabled }: Props) {
   const c = data.config
   const retry = c.mode === 'retry'
-  return <Stack gap="md">
+  return <Box gap="lg" grow minWidth={0}>
     <Surface><ScopePicker data={data} disabled={disabled} manage /></Surface>
     <Surface>
       <Stack gap="sm">
@@ -47,27 +41,30 @@ function Settings({ data, disabled }: Props) {
           ? '在原会话发送「继续」，达到上限后只提醒。'
           : '中断时只提醒，不自动发送消息。'}</Text>
       </Stack>
-      <Stack gap="sm">
-        <Grid minItemWidth="sm" gap="sm">
+      <Box direction="row" wrap gap="sm">
+        <Box width={128} minWidth={0} grow>
           <Select label="重试上限" value={String(c.limit)} options={limits} disabled={disabled || !retry}
             onChange={value => changeSetting({ key: 'limit', value: Number(value) })} />
+        </Box>
+        <Box width={128} minWidth={0} grow>
           <Select label="重试间隔" value={c.delay} options={delayOptions} disabled={disabled || !retry}
             onChange={value => {
               const option = delayOptions.find(o => o.value === value)
               if (option) return changeSetting({ key: 'delay', value: option.value })
             }} />
-        </Grid>
-        <Text size="sm" muted>{retry ? intervals(data) : '切回自动重试后，上限和间隔才会生效。'}</Text>
-      </Stack>
+        </Box>
+      </Box>
+      <RetryPreview data={data} />
     </Surface>
-    <Separator />
-    <Stack gap="xs">
+    <Surface>
       <Switch label="桌面通知" checked={c.notify} disabled={disabled}
         onChange={value => changeSetting({ key: 'notify', value })} />
       <Text size="sm" muted>{c.notify ? '需要手动处理时发送，不包含聊天内容。' : '通知已关闭，仍可在「动态」中查看。'}</Text>
-    </Stack>
-    <Text size="sm" muted>自动保存。暂停或改策略会取消待重试项。</Text>
-  </Stack>
+    </Surface>
+    <Box grow justify="end" gap="sm">
+      <Text size="sm" muted>设置自动保存。暂停监测或更改策略会取消等待中的重试。</Text>
+    </Box>
+  </Box>
 }
 
 function Activity({ data, disabled }: Props) {

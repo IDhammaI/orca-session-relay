@@ -81,9 +81,9 @@ test('重试设置、通知和两种模式，切回自动发送需确认', async
   const delay = { label: '重试间隔' }
   assert.equal(p.valueOf(limit), '3')
   await p.select(limit, '5')
-  assert.ok(p.find({ text: /5 秒、15 秒、30 秒、1 分钟、2 分钟/ }))
+  for (const text of ['5 秒', '15 秒', '30 秒', '1 分钟', '2 分钟']) assert.ok(p.find({ text }))
   await p.select(delay, '180')
-  assert.ok(p.find({ text: /每次重试前等待 3 分钟/ }))
+  assert.ok(p.find({ text: '每次等待 3 分钟 · 最多重试 5 次' }))
   await p.select(mode, 'notify')
   assert.equal(p.find(limit)?.disabled, true)
   assert.equal(p.find(delay)?.disabled, true)
