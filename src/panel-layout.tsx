@@ -36,16 +36,22 @@ function timeLabel(seconds: number) {
 export function RetryPreview({ data }: { data: Snapshot }) {
   const c = data.config
   if (c.mode !== 'retry') return <Text size="sm" muted>切回自动重试后，上限和间隔才会生效。</Text>
+  const capText = c.limit === 0 ? '无限重试' : '最多重试 ' + c.limit + ' 次'
   if (c.delay !== 'backoff' || c.limit === 1) return <Box background="muted" padding="md" radius="sm">
     <Text weight="semibold">{c.limit === 1 ? '等待 ' + timeLabel(data.delays[0]) + '后重试 1 次'
-      : '每次等待 ' + timeLabel(data.delays[0]) + ' · 最多重试 ' + c.limit + ' 次'}</Text>
+      : '每次等待 ' + timeLabel(data.delays[0]) + ' · ' + capText}</Text>
   </Box>
-  return <Box direction="row" wrap gap="xs">
-    {data.delays.map((delay, i) => <Box key={String(i)} gap="xs" grow width={48} minWidth={0}
-      background="muted" radius="sm" paddingY="md" align="center">
-      <Text size="sm" muted>第 {i + 1} 次</Text>
-      <Text weight="semibold">{timeLabel(delay)}</Text>
-    </Box>)}
+  const capped = c.limit === 0 || c.limit > data.delays.length
+  const lastWait = timeLabel(data.delays[data.delays.length - 1])
+  return <Box gap="xs" minWidth={0}>
+    <Box direction="row" wrap gap="xs">
+      {data.delays.map((delay, i) => <Box key={String(i)} gap="xs" grow width={48} minWidth={0}
+        background="muted" radius="sm" paddingY="md" align="center">
+        <Text size="sm" muted>第 {i + 1} 次</Text>
+        <Text weight="semibold">{timeLabel(delay)}</Text>
+      </Box>)}
+    </Box>
+    {capped && <Text size="sm" muted>{'第 ' + (data.delays.length + 1) + ' 次起每次等待 ' + lastWait + ' · ' + capText}</Text>}
   </Box>
 }
 
@@ -60,7 +66,9 @@ export function Plan({ data, disabled }: Props) {
     </Row>
     {retry && <RetryPreview data={data} />}
     <Text size="sm" muted>{retry
-      ? '遇到新的临时故障时，在原会话发送「继续」。达到上限后只提醒。'
+      ? c.limit === 0
+        ? '遇到新的可重试故障时，在原会话持续发送「继续」；不可重试时转为提醒。'
+        : '遇到新的临时故障时，在原会话发送「继续」。达到上限后只提醒。'
       : c.notify ? '仅提醒 · 面板和桌面通知，不自动发送消息。' : '仅提醒 · 仅在面板显示，不自动发送消息。'}</Text>
     {(c.scope === 'all' || data.selected.length > 0) && <Box gap="md">
       <Separator />

@@ -19,13 +19,15 @@ export class Incidents {
     const last = this.recent.get(id)
     if (last && (at < last.at || at === last.at && type === last.type && turn === last.turn)) return null
     if (prev && prev.at > at || turn && turn < Math.max(prev?.turn ?? 0, last?.turn ?? 0)) return null
+    // Claude 的 API 错误或进程退出可能被 Orca 标为 success / interruption / unconfirmed；除取消与替代外均由 CLI 核对末帧。
+    const outcome = main?.outcome
     const failed = state === 'done' && (!main || main.state === 'done') &&
-      (main?.outcome === 'failure' || !main?.outcome)
+      outcome !== 'cancellation' && outcome !== 'superseded'
     let result: Decision = { failed: false }
     if (failed) {
-      const working = last?.type === 'working' ? last.at : prev?.working ?? 0
+      const working = last?.type.startsWith('working') ? last.at : prev?.working ?? 0
       const resumed = working >= since && working > (prev?.at ?? 0) && working <= at
-      const explicit = main?.outcome === 'failure' && turn >= since && turn >= at - maxAge
+      const explicit = !!outcome && turn >= since && turn >= at - maxAge
       if (turn && turn < since) return null
       if (prev && (at <= prev.at || turn && turn <= (prev.turn || prev.at))) return null
       if (last && turn && turn === last.turn && last.type.startsWith('done')) return null

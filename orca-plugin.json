@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "session-relay",
   "name": "会话续航",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "license": "MIT",
   "repository": "https://github.com/IDhammaI/orca-session-relay",
   "author": { "name": "IDhammaI" },
@@ -24,7 +24,7 @@
       { "key": "enabled", "title": "会话监测", "type": "boolean", "default": false, "description": "仅限本机 Orca 聊天。请先停用同一会话上的其他自动恢复工具。关闭会取消尚未发出的重试。" },
       { "key": "scope", "title": "监测范围", "type": "string", "enum": ["all", "selected"], "enumLabels": ["全部监测，排除指定会话", "仅监测所选会话"], "default": "all", "description": "在插件的「会话」页管理各自的名单。切换范围会取消待重试项。仅监测所选会话时，空名单不监测任何聊天。" },
       { "key": "mode", "title": "中断处理方式", "type": "string", "enum": ["retry", "notify"], "enumLabels": ["自动重试", "仅提醒"], "default": "retry", "description": "遇到临时故障时，在原会话发送「继续」。达到上限后转为提醒。" },
-      { "key": "limit", "title": "重试上限", "type": "integer", "minimum": 1, "maximum": 5, "default": 3 },
+      { "key": "limit", "title": "重试上限", "type": "integer", "minimum": 0, "maximum": 999, "default": 3, "description": "可设 1～999 次；设为 0 表示无限重试（遇到用户停止、等待确认或额度不足时仍会停下提醒）。" },
       { "key": "delay", "title": "重试间隔", "type": "string", "enum": ["backoff", "15", "30", "60", "180"], "enumLabels": ["逐次延长", "固定 15 秒", "固定 30 秒", "固定 1 分钟", "固定 3 分钟"], "default": "backoff" },
       { "key": "notify", "title": "需要处理时发送桌面通知", "type": "boolean", "default": true, "description": "关闭后仍在面板中保留待处理项。通知不包含会话正文。" }
     ],

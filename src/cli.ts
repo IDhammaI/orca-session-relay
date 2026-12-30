@@ -108,7 +108,8 @@ export function backend(run: Invoke = invoke): Backend {
       if (read.kind !== 'chat' || read.agent !== target.agent || read.orcaSessionId !== id ||
           (read.hostId !== undefined && read.hostId !== 'local') ||
           (read.paneKey !== undefined && read.paneKey !== pane) ||
-          read.state !== 'done' || !Array.isArray(read.entries) || read.entries.length !== 1) return null
+          (read.state !== undefined && read.state !== 'done') ||
+          !Array.isArray(read.entries) || read.entries.length !== 1) return null
       const tail = object(read.entries[0])
       if (tail.kind !== 'error') return null
       const error = object(tail.error)

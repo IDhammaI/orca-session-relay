@@ -56,7 +56,7 @@ test('新记录跨轮核对、不重置重试策略，手工忽略不会变成�
     assert.equal(start.rows[0].attempts, 0)
     await f.clock.advance(5_000)
     await f.clock.advance(1)
-    await f.fail(id, 'quota')
+    await f.fail(id, '等待用户确认')
     const middle = await f.state()
     assert.equal(middle.rows[0].episode, first)
     assert.equal(middle.rows[0].attempts, 1)

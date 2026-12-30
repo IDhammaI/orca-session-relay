@@ -3,7 +3,7 @@ import { Incidents, maxAge, type Status } from './incidents'
 import { randomUUID } from 'node:crypto'
 import type { Action, Catalog, Chat, Config, Change, Row, Snapshot, Phase, Update } from './protocol'
 import { localId, summary, validId, type Backend, type Incident, type Receipt } from './cli'
-import { defaults, configOf, inScope, maxList, samePolicy, schedule, valid } from './policy'
+import { defaults, configOf, delaySeconds, inScope, maxList, reachedLimit, samePolicy, schedule, valid } from './policy'
 import { Slots } from './slots'
 import { Tracking, attentionLifetime, type Result } from './tracking'
 import { maxActive, maxHistory, maxRecent, restore, type Stamp } from './state'
@@ -346,7 +346,7 @@ export class Engine {
     const decision = this.incidents.observe(id, event, this.state.seen[id], this.since(id), this.clock.now())
     if (!decision) return
     const outcome = event.mainAgent?.outcome
-    if (decision.failed && (!this.room(id) || !this.tickets.has(id) && this.tickets.size >= maxActive)) return
+    if (decision.failed && (!this.room(id) || !this.tickets.has(id) && !this.row(id) && this.tickets.size >= maxActive)) return
     // 即使旧的 CLI 复核尚未返回，新状态也使旧任务立刻失效。
     this.fence(id)
     if (!decision.failed) {
@@ -403,7 +403,11 @@ export class Engine {
       return
     }
     if (!this.current(id, ticket)) return
-    if (!incident) return this.skip(id, ticket, '当前会话无需重试')
+    if (!incident) {
+      return event.mainAgent?.outcome === 'success'
+        ? this.resolve(id, ticket)
+        : this.skip(id, ticket, '当前会话无需重试')
+    }
     const { target, failure } = incident
     // 新轮次仍需有更新后的故障来源；更新时间本身不构成新轮次。
     stamp.touched = target.updated
@@ -417,13 +421,13 @@ export class Engine {
       return this.attention(target, ticket, failure.reason, stamp)
     }
     const count = this.row(id)?.count ?? prev?.count ?? 0
-    if (count >= this.config.limit) {
+    if (reachedLimit(this.config.limit, count)) {
       return this.attention(target, ticket, failure.reason + '，已达重试上限', stamp)
     }
     await this.transaction(async () => {
       if (!this.current(id, ticket) || !this.room(id)) return
       this.remember(id, stamp)
-      const delay = schedule(this.config)[count] * 1000
+      const delay = delaySeconds(this.config, count) * 1000
       const row = this.record(target, 'scheduled', failure.reason, count, this.clock.now() + delay)
       await this.commit()
       if (this.current(id, ticket)) {
@@ -448,6 +452,24 @@ export class Engine {
         .sort((a,b) => this.state.seen[a].at - this.state.seen[b].at)[0]
       delete this.state.seen[oldest]
     }
+  }
+
+  private async resolve(id: string, ticket: number) {
+    await this.transaction(async () => {
+      if (!this.current(id, ticket)) return
+      const row = this.row(id)
+      const seen = this.state.seen[id]
+      if (seen) delete seen.working
+      if (!row) {
+        if (seen) {
+          seen.count = 0
+          await this.persist()
+        }
+        return
+      }
+      this.record(row, 'resolved', '原会话已完成', row.count)
+      await this.commit()
+    })
   }
 
   private async skip(id: string, ticket: number, reason: string) {
@@ -491,7 +513,7 @@ export class Engine {
       if (!this.current(id, ticket) || this.row(id)?.token !== row.token) return
       const active = await this.settings()
       if (!this.current(id, ticket)) return
-      if (!samePolicy(active, this.config) || active.mode !== 'retry' || row.count >= active.limit) {
+      if (!samePolicy(active, this.config) || active.mode !== 'retry' || reachedLimit(active.limit, row.count)) {
         await this.applyConfig(active, true)
         return
       }

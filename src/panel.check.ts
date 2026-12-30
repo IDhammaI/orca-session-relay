@@ -66,6 +66,8 @@ export default defineCheck({
   first: {},
   watching: { settings: { enabled: true } },
   fixed: { settings: { enabled: true, delay: '180', limit: 5 } },
+  unlimited: { persisted: prefs, settings: { enabled: true, delay: '15', limit: 0 } },
+  customLimit: { persisted: prefs, settings: { enabled: true, delay: 'backoff', limit: 25 } },
   manual: { settings: { mode: 'notify', notify: false, enabled: true } },
   emptyRecords: { persisted: records, settings: { enabled: true } },
   active: { requests: { 'relay.get': live } },

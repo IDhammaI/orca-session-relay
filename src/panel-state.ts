@@ -1,7 +1,7 @@
 import { atom, plugin, read, set, type PanelContext } from 'orca'
 import type { Action, Catalog, Change, Config, Snapshot } from './protocol'
 import type { Outcome } from './history'
-import { valid } from './policy'
+import { maxLimit, valid } from './policy'
 
 export type Section = 'inbox' | 'sessions' | 'history'
 type Confirmation =
@@ -23,7 +23,17 @@ export const historyFilter = atom<'all' | Outcome>('all')
 export const expanded = atom('')
 export const query = atom('')
 export const page = atom(0)
+export const presetLimits = [1, 2, 3, 4, 5, 10, 20, 50, 0]
+export const customLimitOpen = atom(false)
+export const customLimitDraft = atom('')
 let signal: AbortSignal
+
+export function parseLimitDraft(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!/^\d{1,3}$/.test(trimmed)) return null
+  const value = Number(trimmed)
+  return Number.isInteger(value) && value >= 0 && value <= maxLimit ? value : null
+}
 
 export function setup(ctx: PanelContext) {
   signal = ctx.signal
@@ -40,6 +50,11 @@ function accept(next: Snapshot) {
   if (prev && prev.config.scope !== next.config.scope) {
     set(listedOnly, false)
     set(page, 0)
+  }
+  if (!prev || prev.config.limit !== next.config.limit) {
+    const custom = !presetLimits.includes(next.config.limit)
+    set(customLimitOpen, custom)
+    set(customLimitDraft, custom ? String(next.config.limit) : '')
   }
   const pending = read(confirmation)
   if (!pending) return
@@ -63,6 +78,12 @@ export function showSettings(open: boolean) {
   set(confirmation, null)
   set(preferences, open)
   set(feedback, '')
+  const current = read(snapshot)?.config.limit
+  if (current !== undefined) {
+    const custom = !presetLimits.includes(current)
+    set(customLimitOpen, custom)
+    set(customLimitDraft, custom ? String(current) : '')
+  }
   if (!open && read(section) === 'sessions' && !read(catalog)) void loadChats()
 }
 

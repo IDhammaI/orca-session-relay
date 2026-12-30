@@ -27,6 +27,7 @@ test('重复故障不会重复排队或提前取消，接收与完成分别显�
   assert.deepEqual(f.sent, [id])
   assert.equal((await f.state()).rows[0].phase, 'accepted')
   await f.clock.advance(100)
+  f.incidents.delete(id)
   await f.emit(f.event(id, { mainAgent: { state: 'done', outcome: 'success', stateStartedAt: f.clock.now() } }))
   const snap = await f.state()
   assert.equal(snap.rows.length, 0)
@@ -34,18 +35,23 @@ test('重复故障不会重复排队或提前取消，接收与完成分别显�
   assert.deepEqual(f.host.refusals, [])
 })
 
-test('明确的临时故障才允许重试，权限和额度限制优先', () => {
+test('除用户停止、等待确认和额度不足外的错误都允许重试', () => {
   for (const sample of ['请求超时', 'HTTP 502', 'ECONNRESET','stream disconnected before completion',
     "Codex couldn't respond because the service is busy. Pick another model, or wait a little and send again.",'429 too many requests']) {
     assert.equal(classify(sample).retry, true, sample)
   }
-  for (const sample of ['401 timeout','403 service unavailable','quota exceeded 429','登录超时','content filter 503',
-    'context length exceeded','user cancelled 504','请确认权限','未知故障','', 'insufficient_quota','token expired']) {
+  for (const sample of ['401 timeout','403 service unavailable','context length exceeded','未知故障','','token expired']) {
+    assert.equal(classify(sample).retry, true, sample)
+  }
+  for (const sample of ['user cancelled 504','请确认权限','waiting for user input','quota exceeded 429','insufficient_quota','402 payment required']) {
     assert.equal(classify(sample).retry, false, sample)
   }
   assert.deepEqual(schedule({ ...defaults, limit:5 }),[5,15,30,60,120])
   assert.deepEqual(schedule({ ...defaults, delay:'180' }),[180,180,180])
-  assert.throws(() => configOf({limit:0}))
+  assert.equal(configOf({limit:0}).limit, 0)
+  assert.equal(configOf({limit:25}).limit, 25)
+  assert.throws(() => configOf({limit:-1}))
+  assert.throws(() => configOf({limit:1000}))
   assert.throws(() => configOf({mode:'switch'}))
 })
 
@@ -66,6 +72,7 @@ test('连续失败最多三次，之后只提醒，成功后新一轮重新计�
   assert.deepEqual(f.sent,[id,id,id])
   await f.emit(f.event(id,{state:'working',mainAgent:undefined}))
   await f.clock.advance(20)
+  f.incidents.delete(id)
   await f.emit(f.event(id,{mainAgent:{state:'done',outcome:'success',stateStartedAt:f.clock.now()}}))
   await f.clock.advance(20)
   await f.fail()
@@ -79,7 +86,7 @@ test('只提醒、关闭通知、不可恢复错误都不会发送', async () =>
   assert.equal((await f.state()).rows[0].phase,'attention')
   await f.configure({key:'notify',value:false})
   await f.configure({key:'mode',value:'retry'})
-  await f.fail(other,'认证超时')
+  await f.fail(other,'用户已停止')
   await f.clock.advance(60000)
   assert.equal(f.host.callsOf('notifications.show').length,1)
   assert.deepEqual(f.sent,[])
@@ -127,11 +134,18 @@ test('工作中、等待确认、取消、人工介入、过期和非聊天事�
     await f.emit(f.event(id,{state,mainAgent:undefined}))
     await f.clock.advance(1)
   }
-  for(const outcome of ['success','interruption','unconfirmed','cancellation','superseded'] as const) {
+  for(const outcome of ['cancellation','superseded'] as const) {
     await f.emit(f.event(id,{mainAgent:{state:done,outcome,stateStartedAt:f.clock.now()}}))
     await f.clock.advance(1)
   }
   assert.equal(f.checks.length,0)
+  for(const outcome of ['success','interruption','unconfirmed'] as const) {
+    await f.emit(f.event(id,{mainAgent:{state:done,outcome,stateStartedAt:f.clock.now()}}))
+    await f.clock.advance(1)
+  }
+  assert.deepEqual(f.checks,[id,id,id])
+  assert.deepEqual((await f.state()).rows,[])
+  assert.deepEqual((await f.state()).history,[])
   await f.fail()
   await f.clock.advance(200)
   await f.emit(f.event(id,{state:'working',mainAgent:undefined}))
@@ -150,7 +164,7 @@ test('发送前发生变化、检查超时或休眠错过时机，一律不补�
       case 'newer': live.target.updated++; break
       case 'different': live.target.workspace='new'; break
       case 'agent': live.target.agent='another'; break
-      case 'changed': live.failure=classify('denied'); break
+      case 'changed': live.failure=classify('用户已停止'); break
       case 'error': f.api.inspect=async()=>{ throw new Error() }; break
     }
     await f.clock.advance(condition==='late'?60000:5000)
@@ -265,12 +279,14 @@ test('目标不唯一、远端、终端、错会话、进行中、正文含错�
     const api=backend(async args=>{assert.equal(args[0],'show');return show})
     assert.equal(await api.inspect(id,pane(id)),null)
   }
-  for(const change of [{orcaSessionId:other},{state:'working'},{state:undefined},{state:null},{agent:'different'},
+  for(const change of [{orcaSessionId:other},{state:'working'},{state:null},{agent:'different'},
     {hostId:'remote'},{paneKey:pane(other)},
     {entries:[{kind:'assistant',text:'503'}]},{entries:[]}]) {
     const api=backend(async args=>args[0]==='show'?info:{...last,...change})
     assert.equal(await api.inspect(id,pane(id)),null)
   }
+  const omittedState=backend(async args=>args[0]==='show'?info:{...last,state:undefined})
+  assert.equal((await omittedState.inspect(id,pane(id)))?.failure.retry,true)
 })
 
 test('列表只返回单一主体的本机聊天，过滤正文和路径',async () => {
@@ -322,7 +338,7 @@ test('CLI 环境值不是有效绝对路径时，查找用户安装目录，不�
 test('仅所选：空名单不读不发不提醒；移出只取消该会话，再加入不补旧故障', async () => {
   const f = await fixture({ enabled: true, scope: 'selected' })
   await f.fail(id)
-  await f.fail(other, '登录失败')
+  await f.fail(other, '用户已停止')
   const old = f.event()
   await f.clock.advance(10_000)
   assert.deepEqual([f.checks, f.sent, f.host.callsOf('notifications.show')], [[], [], []])
@@ -418,4 +434,72 @@ test('旧数据升级保留排除项，损坏、重复、过量名单和未知�
     assert.throws(() => restore({ ...legacy, selected }))
   }
   assert.throws(() => configOf({ scope: 'unknown' }))
+})
+
+test('标为 success 但末帧是报错时仍自动重试，额度不足只提醒，真实完成后归档并清零计数', async () => {
+  const f = await fixture()
+  const bedrock400 = 'API Error: 400 {"type":"error","error":{"type":"ValidationException:http://internal.amazon.com/coral/com.amazon.bedrock/","code":"400","message":"The number of toolResult blocks at messages.59.content exceeds the number of toolUse blocks of previous turn."}}'
+  f.incidents.set(id, { target: f.target(id), failure: classify(bedrock400) })
+  await f.emit(f.event(id, { mainAgent: { state: 'done', outcome: 'success', stateStartedAt: f.clock.now() } }))
+  const scheduled = await f.state()
+  assert.equal(scheduled.rows[0]?.phase, 'scheduled')
+  assert.equal(scheduled.rows[0]?.reason, '请求校验失败')
+  await f.clock.advance(5000)
+  assert.deepEqual(f.sent, [id])
+
+  await f.clock.advance(100)
+  const quota402 = 'API Error: 402 This request requires more credits, or fewer max_tokens. You requested up to 128000 tokens, but can only afford 1.'
+  f.incidents.set(id, { target: f.target(id), failure: classify(quota402) })
+  await f.emit(f.event(id, { mainAgent: { state: 'done', outcome: 'success', stateStartedAt: f.clock.now() } }))
+  const attention = await f.state()
+  assert.equal(attention.rows[0]?.phase, 'attention')
+  assert.match(attention.rows[0]?.reason ?? '', /额度不足/)
+  assert.equal(f.host.callsOf('notifications.show').length, 1)
+  await f.clock.advance(30_000)
+  assert.deepEqual(f.sent, [id])
+
+  await f.emit(f.event(id, { state: 'working', mainAgent: undefined }))
+  await f.clock.advance(100)
+  f.incidents.delete(id)
+  await f.emit(f.event(id, { mainAgent: { state: 'done', outcome: 'success', stateStartedAt: f.clock.now() } }))
+  const resolved = await f.state()
+  assert.deepEqual(resolved.rows, [])
+  assert.equal(resolved.history[0]?.phase, 'resolved')
+
+  await f.clock.advance(100)
+  f.incidents.set(id, { target: f.target(id), failure: classify(bedrock400) })
+  await f.emit(f.event(id, { mainAgent: { state: 'done', outcome: 'success', stateStartedAt: f.clock.now() } }))
+  assert.equal((await f.state()).rows[0]?.count, 0)
+  await f.worker.deactivate()
+})
+
+test('支持自定义超过五次的重试上限与无限重试，遇到额度不足仍停下提醒且高计数可持久化恢复', async () => {
+  const custom = await fixture({ enabled: true, limit: 7, delay: 'backoff' })
+  for (const seconds of [5, 15, 30, 60, 120, 120, 120]) {
+    await custom.fail()
+    assert.equal((await custom.state()).rows[0].due - custom.clock.now(), seconds * 1000)
+    await custom.clock.advance(seconds * 1000)
+    await custom.clock.advance(10)
+  }
+  assert.equal(custom.sent.length, 7)
+  await custom.fail()
+  assert.equal((await custom.state()).rows[0].phase, 'attention')
+  assert.equal((await custom.state()).rows[0].count, 7)
+  await custom.worker.deactivate()
+  const reloaded = await custom.mount()
+  assert.equal((await reloaded.request('relay.get')).rows[0].count, 7)
+  await reloaded.deactivate()
+
+  const endless = await fixture({ enabled: true, limit: 0, delay: '15' })
+  for (let i = 0; i < 8; i++) {
+    await endless.fail()
+    assert.equal((await endless.state()).rows[0].due - endless.clock.now(), 15_000)
+    await endless.clock.advance(15_000)
+    await endless.clock.advance(10)
+  }
+  assert.equal(endless.sent.length, 8)
+  await endless.fail(id, 'API Error: 402 This request requires more credits')
+  assert.equal((await endless.state()).rows[0].phase, 'attention')
+  assert.equal(endless.sent.length, 8)
+  await endless.worker.deactivate()
 })

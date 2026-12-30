@@ -18,7 +18,7 @@ const short = (s: string, length: number) => typeof s === 'string' && s.length <
 function validEntry(e: Entry): boolean {
   return !!e && validId(e.id) && short(e.title,96) && short(e.agent,32) && short(e.project,80)
     && short(e.reason,80) && phases.includes(e.phase) && integer(e.at) && e.at <= 8.64e15
-    && integer(e.count) && e.count <= 5
+    && integer(e.count)
     && (e.episode === undefined || validId(e.episode))
     && (e.attempts === undefined || integer(e.attempts))
 }
@@ -33,7 +33,7 @@ export function restore(raw: unknown): State {
       !state.seen || typeof state.seen !== 'object' || Array.isArray(state.seen) ||
       Object.keys(state.seen).length > maxRecent ||
       Object.entries(state.seen).some(([id,s])=>!validId(id) || !s || !integer(s.at) || !integer(s.turn) || !integer(s.touched) ||
-        s.count !== undefined && (!integer(s.count) || s.count > 5) ||
+        s.count !== undefined && !integer(s.count) ||
         s.working !== undefined && !integer(s.working)))
     throw new Error('无法读取会话续航记录')
   // 旧记录只有排除列表；新模式必须由用户逐条选入，不从历史推断。

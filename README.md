@@ -24,7 +24,7 @@
 
 侧栏右上角「设置」和 Orca「设置 → 插件 → 会话续航」都可调整六项：会话监测、监测范围、中断处理方式、重试上限、重试间隔、桌面通知。侧栏修改自动保存，点「管理名单」进入会话页。首页开关与设置同步。侧栏在开启监测、从仅提醒切回自动重试或开启期间切换范围前会要求确认；从 Orca 的通用设置页直接改动会立即生效。如果另一个窗口更改了设置或名单，旧确认会被拒绝，请按最新内容重新确认。
 
-- **自动重试**：只在原聊天发送固定文本「继续」，不传模型参数，不启动或重开会话。连续临时故障默认等待 5、15、30 秒，每次都需要明确的新失败轮次，仅会话更新时间变化不会触发下一次重试。成功即结束，达到上限后只提醒。可选 1～5 次，也可改为固定间隔。
+- **自动重试**：只在原聊天发送固定文本「继续」，不传模型参数，不启动或重开会话。除用户主动停止、等待人工确认和额度不足外，任何报错都会重试。默认最多 3 次，等待 5、15、30 秒（逐次延长模式第 5 次及之后每次等待 2 分钟）；支持在 1～999 次间自定义重试上限，或设为无限重试（0）。每次重试都需要明确的新失败轮次，仅会话更新时间变化不会触发下一次重试。成功即结束，达到上限或遇到不可重试错误后只提醒。也可改为固定间隔。
 - **仅提醒**：不自动发送消息。关闭桌面通知后仍可在「动态」查看。上限和间隔保留，切回自动重试后生效。
 - **动态**：标签只统计需人工处理的提醒。可以取消等待中的重试，或忽略本次提醒（不表示问题已解决）。「会话详情」显示标题、项目、助手和 ID，可暂停该会话监测或将它移出所选名单。不会打开或恢复聊天。「已接收」不代表任务完成。最多 96 个当前任务，队列满时不再为其他会话排队。最近活动显示已结束的恢复，当前任务不会重复出现。
 - **记录**：最近 80 条事件按恢复过程归组。可筛选结果、搜索中间步骤的原因，展开查看事件顺序。计数是尝试次数，不是成功次数。旧记录按会话和状态推断，早期事件被清理时可能只显示部分过程。清空针对点击时已有的全部事件（包括筛选范围外的事件），不影响当前任务、两份名单或防重复记录。
@@ -39,7 +39,7 @@
 
 ## 安装与切换
 
-在运行 Orca 的 Windows 电脑上执行。使用本机 Orca CLI；从 Orca 启动的 PowerShell 会提供 `ORCA_CLI_COMMAND`，普通终端可使用已安装的 `orca` 命令。下方 GitHub 命令安装公开版 v1.1.1；试用 v1.2.0 请按照「本地安装」操作。
+在运行 Orca 的 Windows 电脑上执行。使用本机 Orca CLI；从 Orca 启动的 PowerShell 会提供 `ORCA_CLI_COMMAND`，普通终端可使用已安装的 `orca` 命令。下方 GitHub 命令安装公开版 v1.1.1；试用 v1.3.0 请按照「本地安装」操作。
 
 ```powershell
 & $env:ORCA_CLI_COMMAND plugin install IDhammaI/orca-session-relay@v1.1.1 --environment local --json
@@ -63,7 +63,7 @@
 
 后台通过本机 Orca CLI 的 `agent list/show/read --limit 1/send/wait`（其中读取命令只取最后一项）核对会话并按策略发送。只使用本机环境。列表回包可能含消息摘要，状态检查可能读到最后一项正文，仅在内存中处理。存储仅保留会话标识、标题、助手、项目、分类、状态、计数、时间和两份名单中的本机会话 ID，标题可能包含敏感内容。请求号和用于对比错误帧的摘要仅保留在内存中。通知不含标题或原始报错，插件不向其他服务上传数据。重试会继续原任务，可能产生模型费用或触发原任务后续操作。
 
-只处理明确的临时故障，例如网络断连、服务繁忙、限流、超时。登录、额度、权限、上下文限制和未知错误不自动重试。用户停止、等待确认、终端、远端、无法唯一定位的聊天均不发送。依赖 Orca 状态事件，不轮询旧历史。发前重新检查目标、状态和设置，失败或回执未知时不盲目重发。重启不重放旧任务，未完成项会转为人工核对或归档。已被其他工具更换的模型不由本插件还原或锁定。
+除用户主动停止、等待人工确认和账号或中转站额度不足外，其他报错都在重试上限内自动重试，包括网络断连、服务繁忙、普通限流、超时，以及登录、权限、请求校验和未知错误；原因只用于展示。即使代理将带错误帧的结束轮次标为 `success`，插件也会按末条记录核对是否需要重试；末条非错误帧的正常完成会直接结束恢复。终端、远端、无法唯一定位的聊天均不发送。依赖 Orca 状态事件，不轮询旧历史。发前重新检查目标、状态和设置，失败或回执未知时不盲目重发。重启不重放旧任务，未完成项会转为人工核对或归档。已被其他工具更换的模型不由本插件还原或锁定。
 
 ## 本地验证
 
@@ -79,7 +79,7 @@
 
 Session Relay is a Windows sidebar plugin for local Orca chats. It uses Orca's native controls and theme. Monitoring is **off by default**. Install with the pinned command above, review the exact source and access requested by Orca, disable any other recovery tools, then open **会话续航**. Choose all local chats with exclusions, or an explicit allowlist. An empty allowlist covers no chats.
 
-This is a **trusted Node.js worker**, running with your user account's access to the machine. It reads local agent status and uses the local Orca CLI to check the last entry. In retry mode, a confirmed transient failure can send **继续** (“continue”) to that same chat. Each retry needs a new failure, with waits of 5, 15 and 30 seconds by default. No model override or new session is requested. Continuing a task can trigger further actions and model charges. Choose **仅提醒** for notifications only. Chat titles and recovery metadata are stored locally; message bodies are not saved by this plugin.
+This is a **trusted Node.js worker**, running with your user account's access to the machine. It reads local agent status and uses the local Orca CLI to check the last entry. In retry mode, any error except a user stop, a pending confirmation, or insufficient quota/credits can send **继续** (“continue”) to that same chat. Each retry needs a new failure, with waits of 5, 15 and 30 seconds by default (capping at 2 minutes per retry from the 5th attempt in backoff mode). Retry limits can be customized from 1 to 999 or set to unlimited (`0`). No model override or new session is requested. Continuing a task can trigger further actions and model charges. Choose **仅提醒** for notifications only. Chat titles and recovery metadata are stored locally; message bodies are not saved by this plugin.
 
 ## License
 

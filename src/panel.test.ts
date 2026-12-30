@@ -529,3 +529,43 @@ test('满队列、双名单和长中文标题不超过面板消息上限，可�
   assert.equal(p.findAll({ text: '运行中' }).length, 79)
   assert.ok(bytes(p.tree()) < 512 * 1024)
 })
+
+test('侧栏支持选择无限重试与输入 1～999 自定义重试次数', async () => {
+  let snap = data()
+  const changes: Change[] = []
+  const p = await start({
+    'relay.get': snap,
+    'relay.config': change => {
+      changes.push(change)
+      const config = { ...snap.config, [change.key]: change.value }
+      return snap = { ...snap, config, delays: schedule(config), revision: snap.revision + 1 }
+    }
+  })
+  await p.press(button('设置'))
+  const limit = { label: '重试上限' }
+  const delay = { label: '重试间隔' }
+  await p.select(limit, '0')
+  assert.ok(p.find({ text: '第 6 次起每次等待 2 分钟 · 无限重试' }))
+  await p.select(delay, '15')
+  assert.ok(p.find({ text: '每次等待 15 秒 · 无限重试' }))
+  await p.toggle(power)
+  assert.ok(p.find({ text: /不限重试次数/ }))
+  await p.press(button('取消'))
+
+  await p.select(limit, 'custom')
+  const customInput = { label: '自定义次数（1～999，0 为无限）' }
+  await p.type(customInput, 'abc', { replace: true })
+  assert.equal(p.find(customInput)?.props.invalid, true)
+  assert.equal(p.find(button('应用'))?.disabled, true)
+  await p.type(customInput, '25', { replace: true })
+  assert.equal(p.find(customInput)?.props.invalid, false)
+  assert.equal(p.find(button('应用'))?.disabled, false)
+  await p.press(button('应用'))
+  assert.equal(snap.config.limit, 25)
+  assert.equal(p.valueOf(limit), 'custom')
+  assert.ok(p.find({ text: '每次等待 15 秒 · 最多重试 25 次' }))
+  await p.type(customInput, '120', { replace: true, submit: true })
+  assert.equal(snap.config.limit, 120)
+  assert.ok(p.find({ text: '每次等待 15 秒 · 最多重试 120 次' }))
+  assert.deepEqual(changes.map(c => [c.key, c.value]), [['limit', 0], ['delay', '15'], ['limit', 25], ['limit', 120]])
+})

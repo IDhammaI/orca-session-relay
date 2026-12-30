@@ -184,21 +184,31 @@ test('working 比接收回执早仍会按请求号核验，重复 working 不延
 })
 
 test('复核中收到终态或移出范围，迟到回执不能改写新状态', async () => {
-  for (const action of ['success', 'mute', 'disable', 'dispose']) {
+  for (const action of ['success', 'cancellation', 'mute', 'disable', 'dispose']) {
     const f = await fixture()
     let finish!: (result: Outcome) => void
     f.api.wait = () => new Promise(resolve => { finish = resolve })
     await f.fail()
     await f.clock.advance(5000)
     const pending = f.clock.advance(15_000)
+    let settling: Promise<unknown> | undefined
     if (action === 'dispose') await f.worker.deactivate()
     else if (action === 'disable') await f.configure({ key: 'enabled', value: false })
     else if (action === 'mute') await f.worker.request('relay.act', { id, op: 'mute' })
-    else await f.emit(f.event(id, { mainAgent: { state: 'done', outcome: 'success', stateStartedAt: f.clock.now() } }))
-    if (action !== 'dispose') assert.deepEqual((await f.state()).rows, [])
-    const count = f.worker.posts.length
+    else if (action === 'cancellation') await f.emit(f.event(id, { mainAgent: { state: 'done', outcome: 'cancellation', stateStartedAt: f.clock.now() } }))
+    else {
+      f.incidents.delete(id)
+      settling = f.emit(f.event(id, { mainAgent: { state: 'done', outcome: 'success', stateStartedAt: f.clock.now() } }))
+    }
+    if (action !== 'dispose' && action !== 'success') assert.deepEqual((await f.state()).rows, [])
     finish('unproven')
-    await pending
+    await Promise.all([pending, settling])
+    if (action === 'success') {
+      const snap = await f.state()
+      assert.deepEqual(snap.rows, [])
+      assert.equal(snap.history[0]?.phase, 'resolved')
+    }
+    const count = f.worker.posts.length
     await f.clock.advance(activeLifetime)
     assert.equal(f.worker.posts.length, count, action)
     assert.equal(f.host.callsOf('notifications.show').length, 0)
@@ -208,7 +218,7 @@ test('复核中收到终态或移出范围，迟到回执不能改写新状态',
 
 test('不可恢复项保留六小时；重启不会延长保留期；过期不重放', async () => {
   const f = await fixture()
-  await f.fail(id, '请登录')
+  await f.fail(id, '等待用户确认')
   await f.clock.advance(attentionLifetime / 2)
   await f.worker.deactivate()
   const next = await f.mount()
@@ -265,7 +275,8 @@ test('CLI 只读取唯一的本机聊天末帧，结构化代码与正文冲突�
   const incident = await inspect({ status: 503, message: 'mock payload only' })
   assert.equal(incident?.failure.retry, true)
   assert.equal(JSON.stringify(incident).includes('mock payload only'), false)
-  assert.equal((await inspect({ status: 401, message: 'HTTP 503' }))?.failure.retry, false)
+  assert.equal((await inspect({ status: 401, message: 'HTTP 503' }))?.failure.retry, true)
+  assert.equal((await inspect({ status: 503, message: '等待用户确认' }))?.failure.retry, false)
   assert.equal((await inspect({ code: 'ECONNRESET', message: '已取消' }))?.failure.retry, false)
   const f = await fixture()
   const first = await inspect({ status: 503, message: 'first' })

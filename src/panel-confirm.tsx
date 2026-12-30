@@ -31,7 +31,9 @@ export function ConfirmAction() {
               {!!waiting && <Text tone="warning" size="sm">将取消 {waiting} 个等待中的重试。</Text>}
             </Box>
               : retry ? <Callout tone="warning" icon="warning" title="请先暂停其他自动恢复工具">
-                  <Text>临时故障时只向原会话发送「继续」，最多 {pending.original.limit} 次。</Text>
+                  <Text>{pending.original.limit === 0
+                    ? '临时故障时只向原会话发送「继续」，不限重试次数。'
+                    : '临时故障时只向原会话发送「继续」，最多 ' + pending.original.limit + ' 次。'}</Text>
                 </Callout>
               : <Text size="sm" muted>中断后只提醒，不向会话发送消息。</Text>}
           </Stack>}

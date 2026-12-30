@@ -1,10 +1,10 @@
 import {
-  Box, Button, Callout, EmptyState, RadioGroup, Select, Stack, Switch, Tab, Tabs, Text, read
+  Box, Button, Callout, EmptyState, Input, RadioGroup, Row, Select, Stack, Switch, Tab, Tabs, Text, read, set
 } from 'orca'
 import type { Config } from './protocol'
 import {
-  busy, changeSetting, confirmation, preferences, problem,
-  refresh, section, selectTab, setup, snapshot
+  busy, changeSetting, confirmation, customLimitDraft, customLimitOpen, parseLimitDraft,
+  preferences, presetLimits, problem, refresh, section, selectTab, setup, snapshot
 } from './panel-state'
 import { Inbox } from './panel-inbox'
 import { Sessions } from './panel-sessions'
@@ -22,15 +22,34 @@ const delayOptions: { value: Config['delay']; label: string }[] = [
   { value: '60', label: '固定 1 分钟' },
   { value: '180', label: '固定 3 分钟' }
 ]
-const limits = [1, 2, 3, 4, 5].map(n => ({ value: String(n), label: n + ' 次' }))
 const modes = [
   { value: 'retry', label: '自动重试' },
   { value: 'notify', label: '仅提醒' }
 ]
 
+function limitOptions(current: number) {
+  const custom = !presetLimits.includes(current)
+  return [
+    ...presetLimits.map(n => ({ value: String(n), label: n === 0 ? '无限重试' : n + ' 次' })),
+    { value: 'custom', label: custom ? '自定义（' + current + ' 次）' : '自定义…' }
+  ]
+}
+
 function Settings({ data, disabled }: Props) {
   const c = data.config
   const retry = c.mode === 'retry'
+  const custom = read(customLimitOpen) || !presetLimits.includes(c.limit)
+  const draft = read(customLimitDraft)
+  const parsed = parseLimitDraft(draft)
+  const selectValue = read(customLimitOpen) || !presetLimits.includes(c.limit) ? 'custom' : String(c.limit)
+  const applyCustom = () => {
+    if (parsed === null) return
+    if (presetLimits.includes(parsed)) {
+      set(customLimitOpen, false)
+      set(customLimitDraft, '')
+    }
+    if (parsed !== c.limit) return changeSetting({ key: 'limit', value: parsed })
+  }
   return <Box gap="lg" grow minWidth={0}>
     <Surface><ScopePicker data={data} disabled={disabled} manage /></Surface>
     <Surface>
@@ -40,13 +59,24 @@ function Settings({ data, disabled }: Props) {
             if (value === 'retry' || value === 'notify') return changeSetting({ key: 'mode', value })
           }} />
         <Text size="sm" muted>{retry
-          ? '在原会话发送「继续」，达到上限后只提醒。'
+          ? c.limit === 0
+            ? '在原会话持续发送「继续」；遇到用户停止、等待确认或额度不足时停下提醒。'
+            : '在原会话发送「继续」，达到上限后只提醒。'
           : '中断时只提醒，不自动发送消息。'}</Text>
       </Stack>
       <Box direction="row" wrap gap="sm">
         <Box width={128} minWidth={0} grow>
-          <Select label="重试上限" value={String(c.limit)} options={limits} disabled={disabled || !retry}
-            onChange={value => changeSetting({ key: 'limit', value: Number(value) })} />
+          <Select label="重试上限" value={selectValue} options={limitOptions(c.limit)} disabled={disabled || !retry}
+            onChange={value => {
+              if (value === 'custom') {
+                set(customLimitOpen, true)
+                set(customLimitDraft, c.limit > 0 ? String(c.limit) : '10')
+                return
+              }
+              set(customLimitOpen, false)
+              set(customLimitDraft, '')
+              return changeSetting({ key: 'limit', value: Number(value) })
+            }} />
         </Box>
         <Box width={128} minWidth={0} grow>
           <Select label="重试间隔" value={c.delay} options={delayOptions} disabled={disabled || !retry}
@@ -56,6 +86,17 @@ function Settings({ data, disabled }: Props) {
             }} />
         </Box>
       </Box>
+      {custom && <Row gap="sm" align="end">
+        <Box grow minWidth={0}>
+          <Input label="自定义次数（1～999，0 为无限）" value={draft} maxLength={6}
+            placeholder="输入 1～999，0 为无限" invalid={!!draft.trim() && parsed === null}
+            disabled={disabled || !retry}
+            onChange={value => set(customLimitDraft, value)}
+            onSubmit={applyCustom} />
+        </Box>
+        <Button variant="outline" disabled={disabled || !retry || parsed === null || parsed === c.limit}
+          onPress={applyCustom}>应用</Button>
+      </Row>}
       <RetryPreview data={data} />
     </Surface>
     <Surface>
